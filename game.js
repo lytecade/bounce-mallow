@@ -106,6 +106,7 @@ const PAL = {
 const STATE = { TITLE: 0, COUNTDOWN: 1, PLAYING: 2, PAUSED: 3, GAMEOVER: 4 };
 let state = STATE.TITLE;
 let prevState = STATE.TITLE;
+let prevStateTime = 0;
 let stateTime = 0;
 let animTime = 0;
 let titleCamX = 0;
@@ -163,6 +164,7 @@ const view = {
   camY: 0,
 };
 
+const muteBtn = { x: 0, y: 0, w: 46, h: 46 };
 const pauseBtn = { x: 0, y: 0, w: 46, h: 46 };
 const resumeBtn = { x: 0, y: 0, w: 240, h: 54 };
 const quitBtn = { x: 0, y: 0, w: 240, h: 54 };
@@ -277,6 +279,11 @@ function layoutUI() {
   pauseBtn.x = view.w - btnS - 14;
   pauseBtn.y = 14;
 
+  muteBtn.w = btnS;
+  muteBtn.h = btnS;
+  muteBtn.x = pauseBtn.x - btnS - 10;
+  muteBtn.y = 14;
+
   const modalW = Math.min(270, Math.max(180, view.w - 60));
   const btnH = Math.min(72, Math.max(52, Math.round(44 / view.scale)));
   const centerY = view.h * 0.52;
@@ -326,7 +333,7 @@ function fitCanvas() {
   layoutUI();
 
   // Keep camera and terrain synchronized if resized or rotated mid-game
-  if (world) {
+  if (world && state !== STATE.TITLE) {
     camX = player.x - view.w * view.playerScreenX;
     updateChunks(camX);
   }
@@ -510,6 +517,10 @@ function buildChunk(x, d, safe, allowPowerup = true) {
     for (const seg of solids) {
       if (seg.w < 170) continue;
       let intervals = [[seg.x + 28, seg.x + seg.w - 28]];
+      intervals = subtractInterval(intervals, x, x + 60);
+      for (const [za, zb] of noZone) {
+        intervals = subtractInterval(intervals, x + za, x + zb);
+      }
       for (const sp of spikes) {
         intervals = subtractInterval(intervals, sp.x - 28, sp.x + sp.w + 28);
       }
@@ -631,44 +642,230 @@ function updateCamera() {
 // Audio (WebAudio, no libraries)
 // ---------------------------------------------------------------------------
 let audioCtx = null;
-function initAudio() {
-  if (audioCtx) return;
-  try {
-    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-  } catch (e) { audioCtx = null; }
+let masterGain = null;
+let compressor = null;
+let noiseBuffer = null;
+let audioEventCount = 0;
+let lastAudioEvent = '';
+let muted = false;
+try { muted = localStorage.getItem('bounceMallowMuted') === '1'; } catch (e) { muted = false; }
+
+function trackAudioEvent(name) {
+  audioEventCount++;
+  lastAudioEvent = name;
 }
-function beep(freq, dur, type, vol, slide, delay) {
-  if (!audioCtx) return;
+
+function initAudio() {
+  if (!audioCtx) {
+    try {
+      const AudioCtor = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtor) return;
+      audioCtx = new AudioCtor();
+      compressor = audioCtx.createDynamicsCompressor();
+      compressor.threshold.setValueAtTime(-16, audioCtx.currentTime);
+      compressor.knee.setValueAtTime(18, audioCtx.currentTime);
+      compressor.ratio.setValueAtTime(6, audioCtx.currentTime);
+      compressor.attack.setValueAtTime(0.004, audioCtx.currentTime);
+      compressor.release.setValueAtTime(0.12, audioCtx.currentTime);
+
+      masterGain = audioCtx.createGain();
+      masterGain.gain.setValueAtTime(muted ? 0 : 0.72, audioCtx.currentTime);
+      masterGain.connect(compressor).connect(audioCtx.destination);
+
+      const len = Math.floor(audioCtx.sampleRate * 0.5);
+      noiseBuffer = audioCtx.createBuffer(1, len, audioCtx.sampleRate);
+      const data = noiseBuffer.getChannelData(0);
+      for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+    } catch (e) {
+      audioCtx = null;
+      masterGain = null;
+      compressor = null;
+      noiseBuffer = null;
+    }
+  }
+  if (audioCtx && audioCtx.state === 'suspended') {
+    audioCtx.resume().catch(() => {});
+  }
+}
+
+function tone(freq, dur, type, vol, slide, delay, filterFreq) {
+  if (!audioCtx || !masterGain || muted) return;
   try {
-    const t = audioCtx.currentTime + (delay || 0);
+    const t0 = audioCtx.currentTime + (delay || 0);
+    const attack = Math.min(0.006, Math.max(0.004, dur * 0.15));
+    const wave = type || 'triangle';
     const o = audioCtx.createOscillator();
     const g = audioCtx.createGain();
-    o.type = type || 'square';
-    o.frequency.setValueAtTime(freq, t);
-    if (slide) o.frequency.exponentialRampToValueAtTime(Math.max(30, freq + slide), t + dur);
-    g.gain.setValueAtTime(vol || 0.12, t);
-    g.gain.exponentialRampToValueAtTime(0.001, t + dur);
-    o.connect(g).connect(audioCtx.destination);
-    o.start(t);
-    o.stop(t + dur);
+    o.type = wave;
+    o.frequency.setValueAtTime(Math.max(30, freq), t0);
+    if (slide) {
+      o.frequency.exponentialRampToValueAtTime(Math.max(30, freq + slide), t0 + dur);
+    }
+
+    const peak = Math.max(0.001, vol || 0.12);
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.linearRampToValueAtTime(peak, t0 + attack);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + Math.max(attack + 0.01, dur));
+
+    if (filterFreq || wave === 'square' || wave === 'sawtooth') {
+      const f = audioCtx.createBiquadFilter();
+      f.type = 'lowpass';
+      f.frequency.setValueAtTime(filterFreq || (wave === 'sawtooth' ? 1400 : 1900), t0);
+      f.Q.setValueAtTime(0.8, t0);
+      o.connect(f).connect(g).connect(masterGain);
+    } else {
+      o.connect(g).connect(masterGain);
+    }
+    o.start(t0);
+    o.stop(t0 + dur + 0.02);
   } catch (e) { /* ignore */ }
 }
+
+function noiseBurst(dur, vol, freq, type, delay, q) {
+  if (!audioCtx || !masterGain || !noiseBuffer || muted) return;
+  try {
+    const t0 = audioCtx.currentTime + (delay || 0);
+    const attack = 0.004;
+    const src = audioCtx.createBufferSource();
+    src.buffer = noiseBuffer;
+    const f = audioCtx.createBiquadFilter();
+    f.type = type || 'bandpass';
+    f.frequency.setValueAtTime(freq || 1000, t0);
+    f.Q.setValueAtTime(q || 1.2, t0);
+    const g = audioCtx.createGain();
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.linearRampToValueAtTime(Math.max(0.001, vol || 0.08), t0 + attack);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + Math.max(attack + 0.01, dur));
+    src.connect(f).connect(g).connect(masterGain);
+    src.start(t0);
+    src.stop(t0 + dur + 0.02);
+  } catch (e) { /* ignore */ }
+}
+
+function toggleMute() {
+  muted = !muted;
+  try { localStorage.setItem('bounceMallowMuted', muted ? '1' : '0'); } catch (e) { /* ignore */ }
+  if (masterGain && audioCtx) {
+    const now = audioCtx.currentTime;
+    masterGain.gain.cancelScheduledValues(now);
+    masterGain.gain.setTargetAtTime(muted ? 0 : 0.72, now, 0.01);
+  }
+  if (!muted) {
+    initAudio();
+    trackAudioEvent('unmute');
+    tone(660, 0.07, 'sine', 0.08, 90, 0);
+  } else {
+    trackAudioEvent('mute');
+  }
+}
+
 const sfx = {
-  jump()  { beep(300, 0.14, 'square', 0.10, 220); },
-  land()  { beep(160, 0.07, 'triangle', 0.10, -60); },
-  tick()  { beep(520, 0.08, 'square', 0.09); },
-  go()    { beep(760, 0.18, 'square', 0.10, 200); },
-  die()   { beep(300, 0.5, 'sawtooth', 0.12, -250); },
-  start() { beep(440, 0.12, 'triangle', 0.10, 220); },
+  jump() {
+    trackAudioEvent('jump');
+    const pitch = player.powerup === POWERUP_TYPE.ESPRESSO ? 1.15
+      : player.powerup === POWERUP_TYPE.CHAMOMILE ? 0.82 : 1;
+    tone(290 * pitch, 0.14, 'triangle', 0.14, 240 * pitch, 0, 2200);
+    tone(435 * pitch, 0.10, 'sine', 0.07, 320 * pitch, 0.01);
+  },
+  land(isRock, impact) {
+    trackAudioEvent(isRock ? 'land:rock' : 'land:turf');
+    const k = Math.max(0.25, Math.min(1, impact ?? 0.6));
+    if (isRock) {
+      tone(220, 0.06, 'triangle', 0.09 * k, -95, 0, 1400);
+      noiseBurst(0.045, 0.065 * k, 1300, 'bandpass', 0, 2.2);
+    } else {
+      tone(145, 0.08, 'sine', 0.12 * k, -65, 0);
+      noiseBurst(0.06, 0.045 * k, 520, 'lowpass', 0, 0.9);
+    }
+  },
+  tick(n) {
+    trackAudioEvent('tick:' + (n ?? ''));
+    const freq = n === 1 ? 660 : n === 2 ? 587 : 523;
+    tone(freq, 0.09, 'triangle', 0.11, -18, 0, 2400);
+    tone(freq * 2, 0.05, 'sine', 0.035, 0, 0);
+  },
+  go() {
+    trackAudioEvent('go');
+    tone(523.25, 0.10, 'triangle', 0.11, 0, 0);
+    tone(659.25, 0.10, 'triangle', 0.11, 0, 0.055);
+    tone(783.99, 0.12, 'triangle', 0.12, 0, 0.11);
+    tone(1046.5, 0.22, 'sine', 0.11, 20, 0.165);
+  },
+  die(cause) {
+    trackAudioEvent('die:' + (cause || 'unknown'));
+    if (cause === 'fall') {
+      tone(420, 0.42, 'sine', 0.13, -340, 0);
+      tone(260, 0.36, 'triangle', 0.07, -180, 0.06, 900);
+    } else if (cause === 'spike') {
+      noiseBurst(0.09, 0.11, 1800, 'highpass', 0, 1.0);
+      tone(540, 0.22, 'sawtooth', 0.10, -400, 0, 1250);
+      tone(190, 0.26, 'triangle', 0.10, -110, 0.08, 700);
+    } else if (cause === 'bug') {
+      tone(320, 0.14, 'square', 0.09, -150, 0, 1100);
+      tone(230, 0.24, 'sawtooth', 0.10, -155, 0.08, 950);
+    } else if (cause === 'wall') {
+      noiseBurst(0.08, 0.12, 420, 'lowpass', 0, 1.1);
+      tone(135, 0.20, 'triangle', 0.14, -85, 0, 650);
+      tone(210, 0.18, 'square', 0.06, -120, 0.04, 800);
+    } else {
+      tone(300, 0.45, 'sawtooth', 0.11, -240, 0, 1200);
+    }
+  },
+  start() {
+    trackAudioEvent('start');
+    tone(392, 0.11, 'triangle', 0.11, 130, 0, 2000);
+    tone(523.25, 0.14, 'sine', 0.08, 60, 0.07);
+  },
   espresso() {
-    beep(520, 0.08, 'square', 0.08, 180, 0);
-    beep(700, 0.08, 'square', 0.08, 220, 0.06);
-    beep(940, 0.12, 'triangle', 0.10, 260, 0.12);
+    trackAudioEvent('espresso');
+    noiseBurst(0.11, 0.06, 3200, 'highpass', 0, 0.8);
+    tone(523.25, 0.09, 'square', 0.065, 110, 0, 1800);
+    tone(659.25, 0.09, 'square', 0.065, 140, 0.055, 1900);
+    tone(783.99, 0.11, 'triangle', 0.095, 170, 0.11, 2400);
+    tone(1046.5, 0.18, 'sine', 0.09, 120, 0.16);
   },
   chamomile() {
-    beep(460, 0.16, 'sine', 0.09, -40, 0);
-    beep(370, 0.18, 'sine', 0.08, -35, 0.11);
-    beep(295, 0.24, 'sine', 0.08, -25, 0.22);
+    trackAudioEvent('chamomile');
+    tone(523.25, 0.22, 'sine', 0.09, -15, 0);
+    tone(440, 0.24, 'sine', 0.085, -15, 0.11);
+    tone(349.23, 0.30, 'sine', 0.085, -10, 0.23);
+    tone(698.46, 0.20, 'triangle', 0.035, -10, 0.12, 1600);
+  },
+  powerupEnd(type) {
+    trackAudioEvent('powerupEnd:' + (type || ''));
+    if (type === POWERUP_TYPE.ESPRESSO) {
+      tone(660, 0.12, 'triangle', 0.08, -260, 0, 1600);
+      tone(420, 0.16, 'sine', 0.07, -160, 0.08);
+    } else {
+      tone(392, 0.10, 'sine', 0.075, 120, 0);
+      tone(523.25, 0.14, 'triangle', 0.08, 80, 0.07, 1900);
+    }
+  },
+  pause() {
+    trackAudioEvent('pause');
+    tone(520, 0.065, 'triangle', 0.085, -120, 0, 1600);
+    tone(390, 0.08, 'sine', 0.065, -40, 0.045);
+  },
+  resume() {
+    trackAudioEvent('resume');
+    tone(390, 0.065, 'triangle', 0.085, 120, 0, 1800);
+    tone(520, 0.085, 'sine', 0.07, 80, 0.045);
+  },
+  quit() {
+    trackAudioEvent('quit');
+    tone(440, 0.08, 'triangle', 0.08, -110, 0, 1400);
+    tone(310, 0.12, 'sine', 0.07, -90, 0.06);
+  },
+  milestone() {
+    trackAudioEvent('milestone');
+    tone(880, 0.12, 'sine', 0.08, 0, 0);
+    tone(1174.66, 0.22, 'triangle', 0.075, 0, 0.07, 2600);
+  },
+  newBest() {
+    trackAudioEvent('newBest');
+    tone(659.25, 0.11, 'triangle', 0.095, 0, 0.34, 2200);
+    tone(783.99, 0.11, 'triangle', 0.095, 0, 0.45, 2400);
+    tone(1046.5, 0.26, 'sine', 0.11, 20, 0.56);
   },
 };
 
@@ -676,18 +873,22 @@ const sfx = {
 // Best score (localStorage, guarded)
 // ---------------------------------------------------------------------------
 let best = 0;
-try { best = parseInt(localStorage.getItem('bounceMallowBest') || '0', 10) || 0; } catch (e) { best = 0; }
+let isNewBest = false;
+try { best = Math.max(0, parseInt(localStorage.getItem('bounceMallowBest') || '0', 10) || 0); } catch (e) { best = 0; }
 function saveBest(v) {
   if (v > best) {
     best = v;
     try { localStorage.setItem('bounceMallowBest', String(best)); } catch (e) { /* ignore */ }
+    return true;
   }
+  return false;
 }
 
 // ---------------------------------------------------------------------------
 // Game flow
 // ---------------------------------------------------------------------------
-let lastCount = 4;
+let lastCount = 3;
+let lastMilestone = 0;
 
 function resetPlayerPowerup() {
   player.powerup = null;
@@ -788,10 +989,28 @@ function startGame() {
   camX = player.x - view.w * view.playerScreenX;
   updateChunks(camX);
 
-  lastCount = 4;
+  lastCount = 3;
+  lastMilestone = 0;
+  isNewBest = false;
   state = STATE.COUNTDOWN;
   stateTime = 0;
   sfx.start();
+}
+
+function pauseGame() {
+  if (state !== STATE.PLAYING && state !== STATE.COUNTDOWN) return;
+  prevState = state;
+  prevStateTime = stateTime;
+  state = STATE.PAUSED;
+  stateTime = 0;
+  sfx.pause();
+}
+
+function resumeGame() {
+  if (state !== STATE.PAUSED) return;
+  state = prevState;
+  stateTime = prevStateTime;
+  sfx.resume();
 }
 
 function onGameOver() {
@@ -813,9 +1032,11 @@ function onGameOver() {
     lifeMin: 0.35,
     lifeMax: 0.65,
   });
+  const prevBest = best;
   const score = scoreNow();
-  saveBest(score);
-  sfx.die();
+  isNewBest = saveBest(score);
+  sfx.die(player.deathCause);
+  if (isNewBest && prevBest > 0) sfx.newBest();
 }
 
 function scoreNow() {
@@ -832,17 +1053,15 @@ function pointIn(px, py, r) {
 function handleAction() {
   switch (state) {
     case STATE.TITLE:
-      initAudio();
       startGame();
       break;
     case STATE.COUNTDOWN:
       break;
     case STATE.PLAYING:
-      initAudio();
       player.jumpBuf = JUMP_BUFFER;
       break;
     case STATE.PAUSED:
-      state = prevState;
+      resumeGame();
       break;
     case STATE.GAMEOVER:
       if (stateTime > 0.6) startGame();
@@ -851,52 +1070,73 @@ function handleAction() {
 }
 
 function handleQuit() {
+  sfx.quit();
   toTitle();
 }
 
 window.addEventListener('keydown', (e) => {
-  if (e.repeat) return;
+  if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
   const k = e.key;
   if (k === 'Enter' || k === ' ' || k === 'Spacebar') {
     e.preventDefault();
+    initAudio();
     handleAction();
   } else if (k === 'Escape') {
     e.preventDefault();
+    initAudio();
     if (state === STATE.PLAYING || state === STATE.COUNTDOWN) {
-      prevState = state;
-      state = STATE.PAUSED;
-      stateTime = 0;
+      pauseGame();
     } else if (state === STATE.PAUSED) {
-      state = prevState;
+      resumeGame();
     }
   } else if (k === 'q' || k === 'Q') {
-    if (state === STATE.PAUSED) handleQuit();
+    if (state === STATE.PAUSED) {
+      initAudio();
+      handleQuit();
+    }
+  } else if (k === 'm' || k === 'M') {
+    e.preventDefault();
+    initAudio();
+    toggleMute();
   }
 });
 
 canvas.addEventListener('pointerdown', (e) => {
+  if (e.pointerType === 'mouse' && e.button !== 0) return;
   e.preventDefault();
   const rect = canvas.getBoundingClientRect();
+  if (!rect.width || !rect.height) return;
   const px = (e.clientX - rect.left) / rect.width * view.w;
   const py = (e.clientY - rect.top) / rect.height * view.h;
 
+  initAudio();
+
+  if (pointIn(px, py, muteBtn)) {
+    toggleMute();
+    return;
+  }
+
   if (state === STATE.PLAYING || state === STATE.COUNTDOWN) {
     if (pointIn(px, py, pauseBtn)) {
-      prevState = state;
-      state = STATE.PAUSED;
-      stateTime = 0;
+      pauseGame();
       return;
     }
     handleAction();
     return;
   }
   if (state === STATE.PAUSED) {
-    if (pointIn(px, py, resumeBtn)) { state = prevState; return; }
+    if (pointIn(px, py, resumeBtn)) { resumeGame(); return; }
     if (pointIn(px, py, quitBtn)) { handleQuit(); return; }
     return;
   }
   handleAction();
 }, { passive: false });
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && (state === STATE.PLAYING || state === STATE.COUNTDOWN)) {
+    pauseGame();
+  }
+});
 
 document.addEventListener('touchstart', (e) => e.preventDefault(), { passive: false });
 document.addEventListener('touchmove', (e) => e.preventDefault(), { passive: false });
@@ -974,7 +1214,7 @@ function land(isRock) {
         lifeMax: 0.34,
         square: isRock,
       });
-      sfx.land();
+      sfx.land(isRock, impact);
     }
   }
   player.grounded = true;
@@ -991,7 +1231,9 @@ function physicsStep(dt) {
     player.powerupAnimT += dt;
     player.powerupBurstT = Math.max(0, player.powerupBurstT - dt);
     if (player.powerupTimer <= 0) {
+      const ended = player.powerup;
       resetPlayerPowerup();
+      sfx.powerupEnd(ended);
     }
   }
 
@@ -1047,16 +1289,13 @@ function physicsStep(dt) {
           land(true);
         }
       } else {
-        if (player.vy >= 0 && prevBottom <= s.y + Math.max(10, player.vy * dt + 2)) {
+        if (player.vy >= 0 && prevBottom <= s.y + Math.max(12, player.vy * dt + 4)) {
           player.y = s.y - PLAYER_SIZE;
           land(false);
-        } else if (player.y > s.y + 16) {
+        } else {
           player.deathCause = 'wall';
           onGameOver();
           return;
-        } else {
-          player.y = s.y - PLAYER_SIZE;
-          land(false);
         }
       }
     }
@@ -1213,6 +1452,7 @@ function updateBugs(dt) {
 }
 
 function update(dt) {
+  if (state === STATE.PAUSED) return;
   stateTime += dt;
   animTime += dt;
   updatePlayerBlink(dt);
@@ -1225,7 +1465,7 @@ function update(dt) {
 
     case STATE.COUNTDOWN: {
       const n = 3 - Math.floor(stateTime);
-      if (n !== lastCount && n > 0) { lastCount = n; sfx.tick(); }
+      if (n !== lastCount && n > 0) { lastCount = n; sfx.tick(n); }
       if (stateTime >= 3) {
         state = STATE.PLAYING;
         stateTime = 0;
@@ -1237,11 +1477,19 @@ function update(dt) {
     case STATE.PLAYING: {
       const steps = 4;
       const sdt = dt / steps;
-      for (let i = 0; i < steps && state === STATE.PLAYING; i++) physicsStep(sdt);
+      for (let i = 0; i < steps && state === STATE.PLAYING; i++) {
+        updateBugs(sdt);
+        physicsStep(sdt);
+      }
       if (state !== STATE.PLAYING) break;
+      const m = scoreNow();
+      const milestone = Math.floor(m / 100);
+      if (milestone > lastMilestone) {
+        lastMilestone = milestone;
+        sfx.milestone();
+      }
       updateCamera();
       updateChunks(camX);
-      updateBugs(dt);
       updatePopups(dt);
       break;
     }
@@ -2871,6 +3119,57 @@ function drawScorePill() {
   ctx.restore();
 }
 
+function drawMuteButton() {
+  ctx.save();
+  ctx.fillStyle = PAL.navyPanel;
+  ctx.globalAlpha = 0.88;
+  rr(muteBtn.x, muteBtn.y, muteBtn.w, muteBtn.h, 11);
+  ctx.fill();
+  ctx.globalAlpha = 0.16;
+  ctx.strokeStyle = PAL.white;
+  ctx.lineWidth = 2;
+  rr(muteBtn.x, muteBtn.y, muteBtn.w, muteBtn.h, 11);
+  ctx.stroke();
+  ctx.globalAlpha = 1;
+
+  const cx = muteBtn.x + muteBtn.w * 0.5;
+  const cy = muteBtn.y + muteBtn.h * 0.5;
+  const s = muteBtn.w * 0.24;
+
+  // Speaker cone
+  ctx.fillStyle = muted ? PAL.gray : PAL.white;
+  ctx.beginPath();
+  ctx.moveTo(cx - s * 0.9, cy - s * 0.36);
+  ctx.lineTo(cx - s * 0.38, cy - s * 0.36);
+  ctx.lineTo(cx + s * 0.22, cy - s * 0.88);
+  ctx.lineTo(cx + s * 0.22, cy + s * 0.88);
+  ctx.lineTo(cx - s * 0.38, cy + s * 0.36);
+  ctx.lineTo(cx - s * 0.9, cy + s * 0.36);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.lineCap = 'round';
+  ctx.lineWidth = Math.max(2, s * 0.22);
+  if (muted) {
+    ctx.strokeStyle = PAL.pink;
+    ctx.beginPath();
+    ctx.moveTo(cx + s * 0.45, cy - s * 0.42);
+    ctx.lineTo(cx + s * 1.05, cy + s * 0.42);
+    ctx.moveTo(cx + s * 1.05, cy - s * 0.42);
+    ctx.lineTo(cx + s * 0.45, cy + s * 0.42);
+    ctx.stroke();
+  } else {
+    ctx.strokeStyle = PAL.white;
+    ctx.beginPath();
+    ctx.arc(cx + s * 0.16, cy, s * 0.52, -0.72, 0.72);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(cx + s * 0.16, cy, s * 0.92, -0.68, 0.68);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
 function drawPauseButton() {
   ctx.save();
   ctx.fillStyle = PAL.navyPanel;
@@ -2977,12 +3276,18 @@ function drawTitle() {
   if (best > 0) {
     centerTextFit('BEST: ' + best + ' m', promptY + 72, maxTextW, 20, 'bold', PAL.yellow, PAL.navy);
   }
+  drawMuteButton();
 }
 
-function drawCountdown() {
+function drawCountdown(opts) {
+  const hideHudButtons = opts && opts.hideHudButtons;
   drawBackdrop(camX);
   drawWorld();
   drawScorePill();
+  if (!hideHudButtons) {
+    drawMuteButton();
+    drawPauseButton();
+  }
 
   const n = Math.max(1, 3 - Math.floor(stateTime));
   const frac = stateTime % 1;
@@ -3055,12 +3360,16 @@ function drawPowerupPill() {
   ctx.restore();
 }
 
-function drawPlaying() {
+function drawPlaying(opts) {
+  const hideHudButtons = opts && opts.hideHudButtons;
   drawBackdrop(camX);
   drawWorld();
   drawScorePill();
-  drawPowerupPill();
-  drawPauseButton();
+  if (!hideHudButtons) {
+    drawPowerupPill();
+    drawMuteButton();
+    drawPauseButton();
+  }
 }
 
 function drawDim() {
@@ -3071,8 +3380,9 @@ function drawDim() {
 }
 
 function drawGameOver() {
-  drawPlaying();
+  drawPlaying({ hideHudButtons: true });
   drawDim();
+  drawMuteButton();
 
   const score = scoreNow();
   const maxTextW = view.w - 48;
@@ -3081,7 +3391,7 @@ function drawGameOver() {
   centerTextFit('GAME OVER', cy - 76, maxTextW, 54, 'bold', PAL.white, PAL.mallowLine);
   centerTextFit('DISTANCE: ' + score + ' m', cy - 6, maxTextW, 30, 'bold', PAL.yellow, PAL.mallowLine);
   centerTextFit('BEST: ' + best + ' m', cy + 34, maxTextW, 22, 'bold', PAL.pink, PAL.mallowLine);
-  if (score >= best && score > 0) {
+  if (isNewBest) {
     centerTextFit('NEW BEST!', cy + 68, maxTextW, 20, 'bold', PAL.greenLt, PAL.mallowLine);
   }
   if (stateTime > 0.6) {
@@ -3094,8 +3404,13 @@ function drawGameOver() {
 }
 
 function drawPaused() {
-  drawPlaying();
+  if (prevState === STATE.COUNTDOWN) {
+    drawCountdown({ hideHudButtons: true });
+  } else {
+    drawPlaying({ hideHudButtons: true });
+  }
   drawDim();
+  drawMuteButton();
 
   const maxTextW = view.w - 48;
   centerTextFit('PAUSED', resumeBtn.y - 68, maxTextW, 48, 'bold', PAL.white, PAL.mallowLine);
@@ -3149,7 +3464,7 @@ function frame(now) {
   lastT = now;
   if (dt > 1 / 20) dt = 1 / 20;
   if (dt < 0) dt = 0;
-  update(dt);
+  if (dt > 0) update(dt);
   render();
   requestAnimationFrame(frame);
 }
@@ -3159,12 +3474,24 @@ requestAnimationFrame(frame);
 window.__bounceMallowDebug = {
   getState: () => ({
     state,
+    prevState,
     STATE,
     stateTime,
+    animTime,
     camX,
+    best,
+    isNewBest,
+    audio: {
+      initialized: Boolean(audioCtx),
+      state: audioCtx ? audioCtx.state : 'uninitialized',
+      muted,
+      eventCount: audioEventCount,
+      lastEvent: lastAudioEvent,
+    },
     view: { ...view },
     player: { ...player },
     buttons: {
+      muteBtn: { ...muteBtn },
       pauseBtn: { ...pauseBtn },
       resumeBtn: { ...resumeBtn },
       quitBtn: { ...quitBtn },
