@@ -6,7 +6,7 @@ An endless procedural auto-runner platformer built with HTML5 Canvas and vanilla
 
 In Bounce Mallow, you guide an animated marshmallow across an endlessly generated alpine landscape filled with gaps, forged steel spikes, patrolling armored spike bugs, and floating one-way rock platforms. Running happens automatically, so timing your jumps is everything as the pace accelerates with distance.
 
-The game renders on a full-viewport, HiDPI-aware HTML5 Canvas that adapts smoothly to desktop, mobile portrait, and mobile landscape screens. All sound effects are synthesized locally with the Web Audio API (no external audio files or runtime dependencies), and personal best distances persist in your browser's `localStorage`.
+The game renders on a full-viewport, HiDPI-aware HTML5 Canvas using the 31 color palette that adapts smoothly to desktop, mobile portrait, and mobile landscape screens. All sound effects are synthesized locally with the Web Audio API (no external audio files or runtime dependencies), and personal best distances persist in your browser's `localStorage`.
 
 ### Key Features
 
@@ -44,3 +44,9 @@ bounce-mallow/
 | Pause / Resume | `Esc` (`Enter` also resumes when paused) | Top-right Pause / `RESUME` button |
 | Quit to title (when paused) | `Q` | `QUIT` button |
 | Mute / Unmute SFX | `M` | Top-right Mute button |
+
+## Color Palette
+
+This game strictly uses the **31** palette (31 colors) from [Lospec](https://lospec.com/palette-list/31):
+
+`#636663`, `#87857c`, `#bcad9f`, `#f2b888`, `#eb9661`, `#b55945`, `#734c44`, `#3d3333`, `#593e47`, `#7a5859`, `#a57855`, `#de9f47`, `#fdd179`, `#fee1b8`, `#d4c692`, `#a6b04f`, `#819447`, `#44702d`, `#2f4d2f`, `#546756`, `#89a477`, `#a4c5af`, `#cae6d9`, `#f1f6f0`, `#d5d6db`, `#bbc3d0`, `#96a9c1`, `#6c81a1`, `#405273`, `#303843`, `#14233a`

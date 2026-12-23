@@ -5,99 +5,101 @@
 'use strict';
 
 // ---------------------------------------------------------------------------
-// Palette
+// Palette — 31 (strict: only these 31 colors)
 // ---------------------------------------------------------------------------
 const PAL = {
   // Sky & atmosphere
-  skyTop:      '#2372C2',
-  skyMid:      '#5BB4EE',
-  skyBot:      '#D8F1FB',
-  sunOuter:    '#F7E26B',
-  sunInner:    '#FFF8D2',
-  cloudLit:    '#FFFFFF',
-  cloudShade:  '#C3E0F4',
-  cloudFar:    '#E3F3FC',
+  skyTop:      '#6c81a1',
+  skyMid:      '#96a9c1',
+  skyBot:      '#cae6d9',
+  skyHorizon:  '#fee1b8',
+  sunOuter:    '#fdd179',
+  sunInner:    '#fee1b8',
+  cloudLit:    '#f1f6f0',
+  cloudShade:  '#bbc3d0',
+  cloudFar:    '#d5d6db',
 
   // Mountains & Evergreen forest layers
-  peakLit:     '#5E8BB3',
-  peakShade:   '#385B80',
-  snowLit:     '#FFFFFF',
-  snowShade:   '#C8DFEE',
-  ridgeFar:    '#25564C',
-  ridgeFarHi:  '#2F6E5D',
-  ridgeNear:   '#1B4332',
-  pineDark:    '#1E5228',
-  pineMid:     '#2E7330',
-  pineLit:     '#4B9B39',
-  trunk:       '#4A3324',
+  peakLit:     '#6c81a1',
+  peakShade:   '#405273',
+  snowLit:     '#f1f6f0',
+  snowShade:   '#bbc3d0',
+  mist:        '#cae6d9',
+  ridgeFar:    '#546756',
+  ridgeFarHi:  '#89a477',
+  ridgeNear:   '#2f4d2f',
+  pineDark:    '#2f4d2f',
+  pineMid:     '#44702d',
+  pineLit:     '#819447',
+  trunk:       '#734c44',
 
   // Ground strata & evergreen turf
-  turfLit:     '#A8D832',
-  turfMid:     '#5CA321',
-  turfDark:    '#2E6B1E',
-  soilTop:     '#9C5E28',
-  soilMid:     '#734423',
-  soilDeep:    '#493124',
-  pebble:      '#362319',
-  flowerRed:   '#F2647D',
-  flowerGold:  '#F7E26B',
+  turfLit:     '#a6b04f',
+  turfMid:     '#819447',
+  turfDark:    '#44702d',
+  soilTop:     '#a57855',
+  soilMid:     '#734c44',
+  soilDeep:    '#593e47',
+  pebble:      '#3d3333',
+  flowerRed:   '#eb9661',
+  flowerGold:  '#fdd179',
 
   // Rocky floating platforms
-  rockTop:     '#9EAAB5',
-  rockLit:     '#7E8B97',
-  rockMid:     '#596572',
-  rockDark:    '#38414C',
-  rockOutline: '#1A2029',
-  mossLit:     '#7BB82D',
-  mossDark:    '#3D7322',
+  rockTop:     '#bcad9f',
+  rockLit:     '#87857c',
+  rockMid:     '#636663',
+  rockDark:    '#303843',
+  rockOutline: '#14233a',
+  mossLit:     '#a6b04f',
+  mossDark:    '#44702d',
 
   // Player (Marshmallow)
-  mallowTop:   '#FFFFFF',
-  mallowBot:   '#E5ECF5',
-  mallowShade: '#C4D1E2',
-  mallowBlush: '#F28DA8',
-  mallowLine:  '#1A1E29',
+  mallowTop:   '#f1f6f0',
+  mallowBot:   '#d5d6db',
+  mallowShade: '#bbc3d0',
+  mallowBlush: '#f2b888',
+  mallowLine:  '#14233a',
 
   // Spikes & Spike Bugs
-  spikeBase:   '#2E3540',
-  spikeSteel:  '#F4F7FA',
-  spikeMid:    '#B6C1CC',
-  spikeDark:   '#5B6675',
-  spikeTip:    '#D93848',
-  bugDark:     '#2B0E17',
-  bugRedDk:    '#8B1726',
-  bugRed:      '#CC2438',
-  bugRedHi:    '#F25264',
-  bugEye:      '#FFD43B',
-  bugEyeGlow:  '#FF8A1F',
+  spikeBase:   '#303843',
+  spikeSteel:  '#f1f6f0',
+  spikeMid:    '#bbc3d0',
+  spikeDark:   '#6c81a1',
+  spikeTip:    '#b55945',
+  bugDark:     '#3d3333',
+  bugRedDk:    '#734c44',
+  bugRed:      '#b55945',
+  bugRedHi:    '#eb9661',
+  bugEye:      '#fdd179',
+  bugEyeGlow:  '#de9f47',
 
   // UI / HUD
-  navy:        '#18222F',
-  navyPanel:   '#1E2D3D',
-  white:       '#FFFFFF',
-  yellow:      '#F7E26B',
-  pink:        '#F0809C',
-  greenLt:     '#A8D832',
-  blueDk:      '#1C6BA0',
-  blue:        '#31A2F2',
-  red:         '#C92A3B',
-  gray:        '#B8C4D0',
+  navy:        '#14233a',
+  navyPanel:   '#303843',
+  white:       '#f1f6f0',
+  yellow:      '#fdd179',
+  pink:        '#f2b888',
+  greenLt:     '#a6b04f',
+  blueDk:      '#405273',
+  blue:        '#6c81a1',
+  red:         '#b55945',
+  gray:        '#bbc3d0',
 
   // Powerups (Espresso & Chamomile)
-  espressoCup:    '#FFF7EC',
-  espressoShade:  '#D9C7B4',
-  espressoCoffee: '#4A2511',
-  espressoCrema:  '#C97B36',
-  espressoBand:   '#D95338',
-  espressoGlow:   '#FFCC33',
-  espressoSpark:  '#FFF07C',
-  chamomilePetal: '#FFFDF4',
-  chamomileShade: '#E3E6D8',
-  chamomileCore:  '#F6C93B',
-  chamomileCoreDk:'#D4941A',
-  chamomileStem:  '#5BA832',
-  chamomileGlow:  '#B8A8F8',
-  chamomileSleep: '#7B68D6',
+  espressoCup:    '#fee1b8',
+  espressoShade:  '#bcad9f',
+  espressoCoffee: '#3d3333',
+  espressoCrema:  '#de9f47',
+  espressoBand:   '#b55945',
+  espressoGlow:   '#fdd179',
+  espressoSpark:  '#fee1b8',
+  chamomilePetal: '#f1f6f0',
+  chamomileShade: '#cae6d9',
+  chamomileCore:  '#fdd179',
+  chamomileCoreDk:'#de9f47',
+  chamomileStem:  '#819447',
+  chamomileGlow:  '#a4c5af',
+  chamomileSleep: '#593e47',
 };
 
 // ---------------------------------------------------------------------------
@@ -1533,6 +1535,19 @@ function drawSky() {
   const sunY = Math.max(66, Math.min(130, groundSY * 0.23));
   const pulse = 1 + Math.sin(animTime * 1.6) * 0.04;
 
+  // Soft warm atmospheric glow behind sun (concentric fading rings strictly in Palette 31)
+  ctx.save();
+  ctx.fillStyle = PAL.skyHorizon;
+  ctx.globalAlpha = 0.08;
+  ctx.beginPath();
+  ctx.arc(sunX, sunY, 74 * pulse, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.globalAlpha = 0.12;
+  ctx.beginPath();
+  ctx.arc(sunX, sunY, 58 * pulse, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
   ctx.save();
   ctx.translate(sunX, sunY);
   ctx.fillStyle = PAL.sunOuter;
@@ -1818,6 +1833,16 @@ function drawBackdrop(scrollX) {
   drawBirds(scrollX);
   drawCloudLayer(scrollX, 0.14, 7, 360, 0.12, [0.55, 0.85], PAL.cloudFar, PAL.cloudFar, 0.72);
   drawMountains(scrollX);
+  // Subtle alpine valley mist band separating distant peaks from forest ridges
+  const mistTop = Math.max(40, view.groundScreenY - 96);
+  const mistBot = view.groundScreenY + 12;
+  ctx.save();
+  ctx.fillStyle = PAL.mist;
+  ctx.globalAlpha = 0.14;
+  ctx.fillRect(0, mistTop + (mistBot - mistTop) * 0.35, view.w, (mistBot - mistTop) * 0.65);
+  ctx.globalAlpha = 0.22;
+  ctx.fillRect(0, mistTop + (mistBot - mistTop) * 0.68, view.w, (mistBot - mistTop) * 0.32);
+  ctx.restore();
   drawCloudLayer(scrollX, 0.28, 12, 310, 0.20, [0.75, 1.15], PAL.cloudShade, PAL.cloudLit, 0.94);
   drawEvergreenRidges(scrollX);
 }
@@ -3073,9 +3098,9 @@ function drawWorld() {
 
   // Smooth vertical chasm mist gradient inside gaps
   const chasmGrad = ctx.createLinearGradient(0, GROUND_Y + 18, 0, drawBottomY);
-  chasmGrad.addColorStop(0, 'rgba(24, 34, 47, 0)');
-  chasmGrad.addColorStop(0.45, 'rgba(24, 34, 47, 0.32)');
-  chasmGrad.addColorStop(1, 'rgba(24, 34, 47, 0.75)');
+  chasmGrad.addColorStop(0, 'rgba(20, 35, 58, 0)');
+  chasmGrad.addColorStop(0.45, 'rgba(20, 35, 58, 0.32)');
+  chasmGrad.addColorStop(1, 'rgba(20, 35, 58, 0.75)');
   ctx.fillStyle = chasmGrad;
   ctx.fillRect(camX - 40, GROUND_Y + 18, view.w + 80, Math.max(0, drawBottomY - GROUND_Y - 18));
 
@@ -3209,6 +3234,12 @@ function centerTextFit(txt, y, maxW, baseSize, weight, color, shadowColor) {
   if (shadowColor) {
     ctx.fillStyle = shadowColor;
     ctx.fillText(txt, view.w / 2 + 2.5, y + 2.5);
+    ctx.save();
+    ctx.strokeStyle = shadowColor;
+    ctx.lineWidth = Math.max(2, size * 0.09);
+    ctx.lineJoin = 'round';
+    ctx.strokeText(txt, view.w / 2, y);
+    ctx.restore();
   }
   ctx.fillStyle = color;
   ctx.fillText(txt, view.w / 2, y);
