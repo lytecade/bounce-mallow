@@ -100,6 +100,17 @@ const PAL = {
   chamomileStem:  '#819447',
   chamomileGlow:  '#a4c5af',
   chamomileSleep: '#593e47',
+
+  // Chocolate Bar (strictly Palette 31)
+  chocDark:       '#3d3333',
+  chocMid:        '#734c44',
+  chocLit:        '#a57855',
+  chocWrapper:    '#b55945',
+  chocWrapHi:     '#eb9661',
+  chocWrapDk:     '#593e47',
+  chocFoil:       '#d4c692',
+  chocGlow:       '#de9f47',
+  chocSpark:      '#fee1b8',
 };
 
 // ---------------------------------------------------------------------------
@@ -137,14 +148,16 @@ const PLAT_H = 22;
 const MIN_PLAT_HEIGHT = 66;
 const MAX_PLAT_HEIGHT = Math.floor(MAX_JUMP_APEX - 24);     // 96 px
 
-// Powerups (non-stackable speed modifiers)
-const POWERUP_TYPE = { ESPRESSO: 'espresso', CHAMOMILE: 'chamomile' };
+// Powerups (non-stackable speed modifiers + collectible Chocolate Bar double jump)
+const POWERUP_TYPE = { ESPRESSO: 'espresso', CHAMOMILE: 'chamomile', CHOCOLATE: 'chocolate' };
 const POWERUP_DURATION = 6.0;
 const POWERUP_ESPRESSO_MULT = 2.0;
 const POWERUP_CHAMOMILE_MULT = 0.5;
 const POWERUP_SIZE = 32;
-const POWERUP_CHANCE = 0.14;
+const POWERUP_CHANCE = 0.21;
 const POWERUP_MIN_CHUNK_GAP = 2;
+const MAX_CHOCOLATE_BARS = 3;
+const DOUBLE_JUMP_VEL = JUMP_VEL;
 
 // ---------------------------------------------------------------------------
 // Responsive canvas / viewport
@@ -203,6 +216,14 @@ const player = {
   powerupBurstT: 0,
   speedMult: 1,
   fxTimer: 0,
+  chocolateBars: 0,
+  usedDoubleJump: false,
+  jumpPressed: false,
+  chocPickupBurstT: 0,
+  chocHudPopT: 0,
+  doubleJumpAnimT: 0,
+  doubleJumpOriginX: 0,
+  doubleJumpOriginY: 0,
 };
 
 const playerTrail = [];
@@ -555,9 +576,12 @@ function buildChunk(x, d, safe, allowPowerup = true) {
     }
   }
 
-  // Rare speed powerups (Espresso Cup or Chamomile Flower) placed clear of spikes
+  // Rare powerups (Espresso Cup, Chamomile Flower, or Chocolate Bar) placed clear of spikes
   if (allowPowerup && Math.random() < POWERUP_CHANCE) {
-    const type = Math.random() < 0.5 ? POWERUP_TYPE.ESPRESSO : POWERUP_TYPE.CHAMOMILE;
+    const roll = Math.random();
+    const type = roll < 1 / 3 ? POWERUP_TYPE.ESPRESSO
+      : roll < 2 / 3 ? POWERUP_TYPE.CHAMOMILE
+        : POWERUP_TYPE.CHOCOLATE;
     let itemX = null;
     let itemY = null;
 
@@ -769,6 +793,14 @@ const sfx = {
     tone(290 * pitch, 0.14, 'triangle', 0.14, 240 * pitch, 0, 2200);
     tone(435 * pitch, 0.10, 'sine', 0.07, 320 * pitch, 0.01);
   },
+  doubleJump() {
+    trackAudioEvent('doubleJump');
+    const pitch = player.powerup === POWERUP_TYPE.ESPRESSO ? 1.15
+      : player.powerup === POWERUP_TYPE.CHAMOMILE ? 0.82 : 1;
+    tone(390 * pitch, 0.10, 'triangle', 0.13, 280 * pitch, 0, 2600);
+    tone(585 * pitch, 0.13, 'sine', 0.09, 340 * pitch, 0.045);
+    tone(780 * pitch, 0.09, 'sine', 0.055, 180 * pitch, 0.08);
+  },
   land(isRock, impact) {
     trackAudioEvent(isRock ? 'land:rock' : 'land:turf');
     const k = Math.max(0.25, Math.min(1, impact ?? 0.6));
@@ -832,6 +864,18 @@ const sfx = {
     tone(440, 0.24, 'sine', 0.085, -15, 0.11);
     tone(349.23, 0.30, 'sine', 0.085, -10, 0.23);
     tone(698.46, 0.20, 'triangle', 0.035, -10, 0.12, 1600);
+  },
+  chocolate(isFull) {
+    trackAudioEvent(isFull ? 'chocolate:full' : 'chocolate');
+    noiseBurst(0.06, 0.045, 2900, 'highpass', 0, 1.1);
+    if (isFull) {
+      tone(659.25, 0.08, 'sine', 0.07, 25, 0);
+      tone(880, 0.11, 'triangle', 0.065, 20, 0.05, 2200);
+    } else {
+      tone(440, 0.09, 'triangle', 0.10, 65, 0, 2000);
+      tone(554.37, 0.10, 'triangle', 0.095, 75, 0.05, 2200);
+      tone(659.25, 0.15, 'sine', 0.10, 60, 0.105);
+    }
   },
   powerupEnd(type) {
     trackAudioEvent('powerupEnd:' + (type || ''));
@@ -904,7 +948,63 @@ function resetPlayerPowerup() {
   trailSampleTimer = 0;
 }
 
+function resetChocolateInventory() {
+  player.chocolateBars = 0;
+  player.usedDoubleJump = false;
+  player.jumpPressed = false;
+  player.chocPickupBurstT = 0;
+  player.chocHudPopT = 0;
+  player.doubleJumpAnimT = 0;
+  player.doubleJumpOriginX = 0;
+  player.doubleJumpOriginY = 0;
+}
+
+function collectChocolateBar(cx, cy) {
+  if (player.chocolateBars < MAX_CHOCOLATE_BARS) {
+    player.chocolateBars++;
+    player.chocPickupBurstT = 0.55;
+    player.chocHudPopT = 0.35;
+    spawnParticles(cx, cy, 14, {
+      colors: [PAL.chocLit, PAL.chocGlow, PAL.chocSpark, PAL.chocWrapper],
+      angleMin: -Math.PI,
+      angleMax: Math.PI,
+      speedMin: 60,
+      speedMax: 180,
+      rMin: 2.2,
+      rMax: 4.4,
+      lifeMin: 0.26,
+      lifeMax: 0.52,
+      gravity: 190,
+      square: true,
+    });
+    spawnPopup(cx, cy - 12, 'CHOCO +1 (' + player.chocolateBars + '/' + MAX_CHOCOLATE_BARS + ')', PAL.yellow);
+    sfx.chocolate(false);
+  } else {
+    player.chocHudPopT = 0.25;
+    spawnParticles(cx, cy, 8, {
+      colors: [PAL.chocGlow, PAL.chocSpark, PAL.yellow],
+      angleMin: -Math.PI,
+      angleMax: Math.PI,
+      speedMin: 40,
+      speedMax: 120,
+      rMin: 2.0,
+      rMax: 3.8,
+      lifeMin: 0.22,
+      lifeMax: 0.44,
+      gravity: 60,
+      square: true,
+    });
+    spawnPopup(cx, cy - 12, 'CHOCO MAX! (' + MAX_CHOCOLATE_BARS + '/' + MAX_CHOCOLATE_BARS + ')', PAL.chocGlow);
+    sfx.chocolate(true);
+  }
+}
+
 function applyPowerup(type, cx, cy) {
+  if (type === POWERUP_TYPE.CHOCOLATE) {
+    collectChocolateBar(cx, cy);
+    return;
+  }
+
   player.powerup = type;
   player.powerupTimer = POWERUP_DURATION;
   player.powerupDuration = POWERUP_DURATION;
@@ -962,6 +1062,7 @@ function toTitle() {
   particles.length = 0;
   popups.length = 0;
   resetPlayerPowerup();
+  resetChocolateInventory();
 }
 
 function startGame() {
@@ -969,6 +1070,7 @@ function startGame() {
   particles.length = 0;
   popups.length = 0;
   resetPlayerPowerup();
+  resetChocolateInventory();
   player.x = START_X;
   player.y = GROUND_Y - PLAYER_SIZE;
   player.vx = 0;
@@ -1003,6 +1105,7 @@ function pauseGame() {
   if (state !== STATE.PLAYING && state !== STATE.COUNTDOWN) return;
   prevState = state;
   prevStateTime = stateTime;
+  player.jumpPressed = false;
   state = STATE.PAUSED;
   stateTime = 0;
   sfx.pause();
@@ -1010,6 +1113,7 @@ function pauseGame() {
 
 function resumeGame() {
   if (state !== STATE.PAUSED) return;
+  player.jumpPressed = false;
   state = prevState;
   stateTime = prevStateTime;
   sfx.resume();
@@ -1061,6 +1165,7 @@ function handleAction() {
       break;
     case STATE.PLAYING:
       player.jumpBuf = JUMP_BUFFER;
+      player.jumpPressed = true;
       break;
     case STATE.PAUSED:
       resumeGame();
@@ -1220,6 +1325,7 @@ function land(isRock) {
     }
   }
   player.grounded = true;
+  player.usedDoubleJump = false;
   player.vy = 0;
 }
 
@@ -1239,18 +1345,26 @@ function physicsStep(dt) {
     }
   }
 
+  player.chocPickupBurstT = Math.max(0, player.chocPickupBurstT - dt);
+  player.chocHudPopT = Math.max(0, player.chocHudPopT - dt);
+  player.doubleJumpAnimT = Math.max(0, player.doubleJumpAnimT - dt);
+
   const m = (player.x - START_X) / PX_PER_M;
   player.vx = speedForDist(m) * player.speedMult;
   player.x += player.vx * dt;
 
-  // Jump (coyote + buffer)
+  // Jump (coyote + buffer) & Chocolate Bar double jump
   player.coyote = player.grounded ? COYOTE : Math.max(0, player.coyote - dt);
   player.jumpBuf = Math.max(0, player.jumpBuf - dt);
+  const freshPress = player.jumpPressed;
+  player.jumpPressed = false;
+
   if (player.jumpBuf > 0 && (player.grounded || player.coyote > 0)) {
     player.vy = JUMP_VEL;
     player.grounded = false;
     player.coyote = 0;
     player.jumpBuf = 0;
+    player.usedDoubleJump = false;
     player.squash = 1.24;
     player.squashVel = 0;
     spawnParticles(player.x + PLAYER_SIZE * 0.5, player.y + PLAYER_SIZE - 1, 8, {
@@ -1270,6 +1384,48 @@ function physicsStep(dt) {
       vxBias: -player.vx * 0.18,
     });
     sfx.jump();
+  } else if (freshPress && !player.grounded && player.coyote <= 0 && !player.usedDoubleJump && player.chocolateBars > 0) {
+    player.chocolateBars--;
+    player.usedDoubleJump = true;
+    player.jumpBuf = 0;
+    player.vy = DOUBLE_JUMP_VEL;
+    player.squash = 1.28;
+    player.squashVel = 0;
+    player.tilt = -0.22;
+    player.chocHudPopT = 0.30;
+    player.doubleJumpAnimT = 0.36;
+    player.doubleJumpOriginX = player.x + PLAYER_SIZE * 0.5;
+    player.doubleJumpOriginY = player.y + PLAYER_SIZE;
+    spawnParticles(player.doubleJumpOriginX, player.doubleJumpOriginY - 2, 7, {
+      cloud: true,
+      colors: [PAL.chocSpark, PAL.white, PAL.cloudShade],
+      angleMin: Math.PI * 0.12,
+      angleMax: Math.PI * 0.88,
+      speedMin: 30,
+      speedMax: 95,
+      rMin: 3.0,
+      rMax: 5.2,
+      lifeMin: 0.20,
+      lifeMax: 0.38,
+      gravity: -10,
+      drag: 4.0,
+      spreadX: 16,
+      vxBias: -player.vx * 0.12,
+    });
+    spawnParticles(player.doubleJumpOriginX, player.doubleJumpOriginY, 8, {
+      colors: [PAL.chocGlow, PAL.chocLit, PAL.chocSpark, PAL.yellow],
+      angleMin: 0,
+      angleMax: Math.PI,
+      speedMin: 50,
+      speedMax: 150,
+      rMin: 2.0,
+      rMax: 3.8,
+      lifeMin: 0.22,
+      lifeMax: 0.42,
+      gravity: 160,
+      square: true,
+    });
+    sfx.doubleJump();
   }
 
   player.vy += GRAVITY * dt;
@@ -2507,10 +2663,161 @@ function drawChamomileItem(item) {
   ctx.restore();
 }
 
+function drawChocolateIcon(cx, cy, r, tilt) {
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(tilt ?? -0.28);
+
+  const lw = Math.max(1.2, r * 0.12);
+  const bw = r * 1.18;
+  const bh = r * 1.56;
+  const x0 = -bw * 0.5;
+  const y0 = -bh * 0.5;
+  const wrapTop = y0 + bh * 0.44;
+  const foilTop = wrapTop - bh * 0.14;
+
+  // Upper exposed chocolate slab (2x2 beveled cocoa squares)
+  ctx.fillStyle = PAL.chocMid;
+  rr(x0, y0, bw, bh * 0.52, r * 0.14);
+  ctx.fill();
+
+  const cols = 2;
+  const rows = 2;
+  const pad = r * 0.09;
+  const gap = r * 0.07;
+  const cellW = (bw - pad * 2 - gap) / cols;
+  const cellH = (bh * 0.44 - pad * 2 - gap) / rows;
+  for (let row = 0; row < rows; row++) {
+    for (let col = 0; col < cols; col++) {
+      const sx = x0 + pad + col * (cellW + gap);
+      const sy = y0 + pad + row * (cellH + gap);
+      // Dark bottom/right bevel
+      ctx.fillStyle = PAL.chocDark;
+      rr(sx, sy, cellW, cellH, r * 0.06);
+      ctx.fill();
+      // Main cocoa square
+      ctx.fillStyle = PAL.chocMid;
+      rr(sx, sy, cellW - r * 0.05, cellH - r * 0.05, r * 0.05);
+      ctx.fill();
+      // Warm sunlit top-left bevel
+      ctx.fillStyle = PAL.chocLit;
+      ctx.fillRect(sx + r * 0.04, sy + r * 0.04, cellW * 0.62, Math.max(1, r * 0.08));
+      ctx.fillRect(sx + r * 0.04, sy + r * 0.04, Math.max(1, r * 0.08), cellH * 0.50);
+    }
+  }
+
+  // Chocolate outer outline
+  ctx.strokeStyle = PAL.mallowLine;
+  ctx.lineWidth = lw;
+  ctx.lineJoin = 'round';
+  rr(x0, y0, bw, bh * 0.52, r * 0.14);
+  ctx.stroke();
+
+  // Jagged torn gold foil collar
+  ctx.fillStyle = PAL.chocFoil;
+  ctx.beginPath();
+  ctx.moveTo(x0 - r * 0.04, wrapTop + r * 0.08);
+  ctx.lineTo(x0 - r * 0.04, foilTop + r * 0.04);
+  ctx.lineTo(x0 + bw * 0.22, foilTop - r * 0.06);
+  ctx.lineTo(x0 + bw * 0.45, foilTop + r * 0.06);
+  ctx.lineTo(x0 + bw * 0.72, foilTop - r * 0.08);
+  ctx.lineTo(x0 + bw + r * 0.04, foilTop + r * 0.03);
+  ctx.lineTo(x0 + bw + r * 0.04, wrapTop + r * 0.08);
+  ctx.closePath();
+  ctx.fill();
+  // Foil glint
+  ctx.fillStyle = PAL.chocSpark;
+  ctx.beginPath();
+  ctx.moveTo(x0 + bw * 0.18, foilTop - r * 0.03);
+  ctx.lineTo(x0 + bw * 0.32, foilTop + r * 0.04);
+  ctx.lineTo(x0 + bw * 0.12, wrapTop - r * 0.02);
+  ctx.closePath();
+  ctx.fill();
+  ctx.strokeStyle = PAL.mallowLine;
+  ctx.lineWidth = lw * 0.9;
+  ctx.beginPath();
+  ctx.moveTo(x0 - r * 0.04, foilTop + r * 0.04);
+  ctx.lineTo(x0 + bw * 0.22, foilTop - r * 0.06);
+  ctx.lineTo(x0 + bw * 0.45, foilTop + r * 0.06);
+  ctx.lineTo(x0 + bw * 0.72, foilTop - r * 0.08);
+  ctx.lineTo(x0 + bw + r * 0.04, foilTop + r * 0.03);
+  ctx.stroke();
+
+  // Crimson paper wrapper
+  const drawWrapPath = () => {
+    rr(x0 - r * 0.04, wrapTop, bw + r * 0.08, bh * 0.56, r * 0.12);
+  };
+  ctx.fillStyle = PAL.chocWrapper;
+  drawWrapPath();
+  ctx.fill();
+
+  ctx.save();
+  drawWrapPath();
+  ctx.clip();
+  // Side shading + top highlight + diagonal gold band
+  ctx.fillStyle = PAL.chocWrapDk;
+  ctx.fillRect(x0 + bw * 0.62, wrapTop, bw * 0.45, bh * 0.6);
+  ctx.fillStyle = PAL.chocWrapHi;
+  ctx.fillRect(x0 - r * 0.04, wrapTop, bw * 0.18, bh * 0.56);
+  ctx.fillStyle = PAL.chocGlow;
+  ctx.beginPath();
+  ctx.moveTo(x0 - r * 0.12, wrapTop + bh * 0.34);
+  ctx.lineTo(x0 + bw + r * 0.12, wrapTop + bh * 0.10);
+  ctx.lineTo(x0 + bw + r * 0.12, wrapTop + bh * 0.22);
+  ctx.lineTo(x0 - r * 0.12, wrapTop + bh * 0.46);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+
+  drawWrapPath();
+  ctx.strokeStyle = PAL.mallowLine;
+  ctx.lineWidth = lw;
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+function drawChocolateItem(item) {
+  const cx = item.x + item.w * 0.5;
+  const bob = Math.sin(animTime * 3.6 + item.phase) * 3.5;
+  const cy = item.y + item.h * 0.5 + bob;
+  const sway = -0.26 + Math.sin(animTime * 2.6 + item.phase) * 0.10;
+  const pulse = 1 + Math.sin(animTime * 4.5 + item.phase) * 0.07;
+
+  ctx.save();
+  // Warm caramel-gold aura
+  ctx.fillStyle = PAL.chocGlow;
+  ctx.globalAlpha = 0.24 + 0.08 * Math.sin(animTime * 4.5 + item.phase);
+  ctx.beginPath();
+  ctx.arc(cx, cy, 20 * pulse, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.globalAlpha = 1;
+
+  drawChocolateIcon(cx, cy, 13.5, sway);
+
+  // Two twinkling diamond glints
+  for (let i = 0; i < 2; i++) {
+    const ang = animTime * 2.6 + item.phase + i * Math.PI;
+    const gx = cx + Math.cos(ang) * 16;
+    const gy = cy + Math.sin(ang * 1.2) * 10 - 2;
+    const sr = 2.1 + Math.sin(animTime * 8 + i * 2) * 0.8;
+    ctx.fillStyle = i === 0 ? PAL.chocSpark : PAL.yellow;
+    ctx.beginPath();
+    ctx.moveTo(gx, gy - sr * 1.5);
+    ctx.lineTo(gx + sr * 0.85, gy);
+    ctx.lineTo(gx, gy + sr * 1.5);
+    ctx.lineTo(gx - sr * 0.85, gy);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
 function drawPowerup(item) {
   if (item.collected) return;
   if (item.type === POWERUP_TYPE.ESPRESSO) drawEspressoItem(item);
-  else drawChamomileItem(item);
+  else if (item.type === POWERUP_TYPE.CHAMOMILE) drawChamomileItem(item);
+  else drawChocolateItem(item);
 }
 
 function drawMallow(opts) {
@@ -3019,6 +3326,39 @@ function drawPlayer() {
     ctx.restore();
   }
 
+  // Independent caramel-gold shockwave ring on Chocolate Bar pickup
+  if (!player.dead && player.chocPickupBurstT > 0) {
+    const t = 1 - player.chocPickupBurstT / 0.55;
+    ctx.save();
+    ctx.strokeStyle = PAL.chocGlow;
+    ctx.globalAlpha = (1 - t) * 0.82;
+    ctx.lineWidth = 3.2 * (1 - t * 0.55);
+    ctx.beginPath();
+    ctx.arc(centerX, centerY, PLAYER_SIZE * (0.50 + t * 0.95), 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // World-anchored horizontal air-bounce oval ring on Chocolate Bar double jump
+  if (!player.dead && player.doubleJumpAnimT > 0) {
+    const t = 1 - player.doubleJumpAnimT / 0.36;
+    ctx.save();
+    ctx.strokeStyle = PAL.chocGlow;
+    ctx.globalAlpha = (1 - t) * 0.9;
+    ctx.lineWidth = 3.5 * (1 - t * 0.6);
+    ctx.beginPath();
+    ctx.ellipse(player.doubleJumpOriginX, player.doubleJumpOriginY, 12 + t * 28, 4 + t * 8, 0, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.strokeStyle = PAL.chocSpark;
+    ctx.globalAlpha = (1 - t) * 0.75;
+    ctx.lineWidth = 1.8 * (1 - t * 0.5);
+    ctx.beginPath();
+    ctx.ellipse(player.doubleJumpOriginX, player.doubleJumpOriginY, 8 + t * 19, 2.5 + t * 5.5, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
   drawMallow({
     x: player.x,
     y: player.y,
@@ -3125,22 +3465,87 @@ function drawScorePill() {
   const txt = scoreNow() + ' m';
   ctx.font = 'bold 22px "Courier New", monospace';
   const tw = ctx.measureText(txt).width;
+  const pw = Math.ceil(tw + 30);
   ctx.save();
   ctx.fillStyle = PAL.navyPanel;
   ctx.globalAlpha = 0.88;
-  rr(14, 14, tw + 30, 42, 12);
+  rr(14, 14, pw, 42, 12);
   ctx.fill();
   ctx.globalAlpha = 1;
   ctx.strokeStyle = PAL.white;
   ctx.globalAlpha = 0.16;
   ctx.lineWidth = 2;
-  rr(14, 14, tw + 30, 42, 12);
+  rr(14, 14, pw, 42, 12);
   ctx.stroke();
   ctx.globalAlpha = 1;
   ctx.fillStyle = PAL.white;
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
   ctx.fillText(txt, 29, 36);
+  ctx.restore();
+  return pw;
+}
+
+function drawChocolateHud(x, y) {
+  const pillW = 108;
+  const pillH = 42;
+  const slotW = 26;
+  const slotH = 28;
+  const slotGap = 6;
+  const startX = x + (pillW - (slotW * MAX_CHOCOLATE_BARS + slotGap * (MAX_CHOCOLATE_BARS - 1))) * 0.5;
+  const slotY = y + (pillH - slotH) * 0.5;
+  const readyAir = state === STATE.PLAYING && !player.grounded && player.coyote <= 0 && !player.usedDoubleJump && player.chocolateBars > 0;
+  const popScale = player.chocHudPopT > 0 ? 1 + Math.sin((player.chocHudPopT / 0.35) * Math.PI) * 0.18 : 1;
+
+  ctx.save();
+  ctx.fillStyle = PAL.navyPanel;
+  ctx.globalAlpha = 0.88;
+  rr(x, y, pillW, pillH, 12);
+  ctx.fill();
+
+  ctx.strokeStyle = player.chocolateBars > 0 ? PAL.chocGlow : PAL.white;
+  ctx.globalAlpha = player.chocolateBars > 0 ? (readyAir ? 0.55 + 0.30 * Math.sin(animTime * 14) : 0.42) : 0.16;
+  ctx.lineWidth = 2;
+  rr(x, y, pillW, pillH, 12);
+  ctx.stroke();
+  ctx.globalAlpha = 1;
+
+  for (let i = 0; i < MAX_CHOCOLATE_BARS; i++) {
+    const sx = startX + i * (slotW + slotGap);
+    const scx = sx + slotW * 0.5;
+    const scy = slotY + slotH * 0.5;
+    const filled = i < player.chocolateBars;
+    const isNextReady = readyAir && i === player.chocolateBars - 1;
+
+    // Recessed slot backing
+    ctx.fillStyle = PAL.navy;
+    ctx.globalAlpha = filled ? 0.62 : 0.45;
+    rr(sx, slotY, slotW, slotH, 6);
+    ctx.fill();
+
+    if (filled) {
+      ctx.strokeStyle = PAL.chocGlow;
+      ctx.globalAlpha = isNextReady ? 0.72 + 0.25 * Math.sin(animTime * 14) : 0.45;
+      ctx.lineWidth = 1.5;
+      rr(sx, slotY, slotW, slotH, 6);
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+
+      const s = i === player.chocolateBars - 1 ? popScale : 1;
+      ctx.save();
+      ctx.translate(scx, scy);
+      ctx.scale(s, s);
+      drawChocolateIcon(0, 0, 9.5, -0.22);
+      ctx.restore();
+    } else {
+      // Subtle ghost chocolate bar silhouette
+      ctx.fillStyle = PAL.gray;
+      ctx.globalAlpha = 0.24;
+      rr(scx - 5.5, scy - 7.5, 11, 15, 2.5);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+  }
   ctx.restore();
 }
 
@@ -3303,7 +3708,7 @@ function drawTitle() {
   ctx.globalAlpha = pulseAlpha;
   centerTextFit('PRESS ENTER / SPACE  OR  TAP TO START', promptY, maxTextW, 21, 'bold', PAL.white, PAL.navy);
   ctx.restore();
-  centerTextFit('One button: JUMP. Catch Espresso (2x) or Chamomile (\u00BDx)!', promptY + 34, maxTextW, 15, 'bold', PAL.cloudLit, PAL.navy);
+  centerTextFit('Catch Espresso (2x), Chamomile (\u00BDx) & Chocolate (Double Jump)!', promptY + 34, maxTextW, 15, 'bold', PAL.cloudLit, PAL.navy);
   if (best > 0) {
     centerTextFit('BEST: ' + best + ' m', promptY + 72, maxTextW, 20, 'bold', PAL.yellow, PAL.navy);
   }
@@ -3314,8 +3719,9 @@ function drawCountdown(opts) {
   const hideHudButtons = opts && opts.hideHudButtons;
   drawBackdrop(camX);
   drawWorld();
-  drawScorePill();
+  const scoreW = drawScorePill();
   if (!hideHudButtons) {
+    drawChocolateHud(14 + scoreW + 10, 14);
     drawMuteButton();
     drawPauseButton();
   }
@@ -3395,8 +3801,9 @@ function drawPlaying(opts) {
   const hideHudButtons = opts && opts.hideHudButtons;
   drawBackdrop(camX);
   drawWorld();
-  drawScorePill();
+  const scoreW = drawScorePill();
   if (!hideHudButtons) {
+    drawChocolateHud(14 + scoreW + 10, 14);
     drawPowerupPill();
     drawMuteButton();
     drawPauseButton();
@@ -3554,6 +3961,8 @@ window.__bounceMallowDebug = {
       POWERUP_SIZE,
       POWERUP_CHANCE,
       POWERUP_MIN_CHUNK_GAP,
+      MAX_CHOCOLATE_BARS,
+      DOUBLE_JUMP_VEL,
     },
   }),
   speedForDist,
