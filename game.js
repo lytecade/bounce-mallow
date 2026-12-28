@@ -53,6 +53,15 @@ const PAL = {
   mossLit:     '#a6b04f',
   mossDark:    '#44702d',
 
+  // Upper alpine frost-dusted rocky platforms (strictly Palette 31)
+  highRockTop:  '#d5d6db',
+  highRockLit:  '#bbc3d0',
+  highRockMid:  '#636663',
+  highRockDark: '#405273',
+  frostLit:     '#f1f6f0',
+  frostShade:   '#bbc3d0',
+  frostTint:    '#cae6d9',
+
   // Player (Marshmallow)
   mallowTop:   '#f1f6f0',
   mallowBot:   '#d5d6db',
@@ -148,6 +157,16 @@ const PLAT_H = 22;
 const MIN_PLAT_HEIGHT = 66;
 const MAX_PLAT_HEIGHT = Math.floor(MAX_JUMP_APEX - 24);     // 96 px
 
+// Upper (Tier 2) rocky platform layer — reachable from Tier 1 rock platforms
+const UPPER_PLAT_CHANCE = 0.44;
+const UPPER_PLAT_CHAIN_CHANCE = 0.28;
+const MIN_UPPER_PLAT_DELTA = 66;
+const MAX_UPPER_PLAT_DELTA = Math.floor(MAX_JUMP_APEX - 24); // 96 px
+const UPPER_PLAT_MIN_Y = GROUND_Y - 210;                     // 260 (cap for high chains)
+const UPPER_PLAT_MAX_Y = GROUND_Y - (MIN_PLAT_HEIGHT + MIN_UPPER_PLAT_DELTA); // 338 (132 px above ground)
+const UPPER_POWERUP_CHANCE = 0.42;
+const CAM_Y_MAX_UP_PAN = 240;
+
 // Powerups (non-stackable speed modifiers + collectible Chocolate Bar double jump)
 const POWERUP_TYPE = { ESPRESSO: 'espresso', CHAMOMILE: 'chamomile', CHOCOLATE: 'chocolate' };
 const POWERUP_DURATION = 6.0;
@@ -176,6 +195,8 @@ const view = {
   isPortrait: false,
   playerScreenX: 0.26,
   groundScreenY: 470,
+  baseCamY: 0,
+  camYOffset: 0,
   camY: 0,
 };
 
@@ -206,6 +227,7 @@ const player = {
   blinkDur: 0,
   dustTimer: 0,
   onRock: false,
+  rockTier: 0,
   deathCause: '',
   deathT: 0,
   dead: false,
@@ -351,7 +373,11 @@ function fitCanvas() {
   view.playerScreenX = 0.23 + t * 0.05;
   const groundFrac = view.isPortrait ? 0.71 : 0.76;
   view.groundScreenY = view.h * groundFrac;
-  view.camY = GROUND_Y - view.groundScreenY;
+  view.baseCamY = GROUND_Y - view.groundScreenY;
+  if (!world || state === STATE.TITLE) {
+    view.camYOffset = 0;
+  }
+  view.camY = view.baseCamY + view.camYOffset;
 
   layoutUI();
 
@@ -385,6 +411,7 @@ function newWorld() {
     chunks: [],
     nextX: -CHUNK_W * 3,
     chunksSincePowerup: 1,
+    upperBlockedUntilX: -Infinity,
   };
   // Opening safe flat chunks spanning left of START_X for ultra-wide viewports
   for (let i = 0; i < 5; i++) addChunk(true);
@@ -419,7 +446,40 @@ function subtractInterval(intervals, cutA, cutB) {
   return next;
 }
 
-function buildChunk(x, d, safe, allowPowerup = true) {
+function jumpTimeToDeltaY(deltaY) {
+  const rem = Math.max(4, MAX_JUMP_APEX - deltaY);
+  return TIME_TO_APEX + Math.sqrt((2 * rem) / GRAVITY);
+}
+
+function placeUpperPlatform(sourcePlat, targetY, v) {
+  const deltaY = sourcePlat.y - targetY;
+  const tLand = jumpTimeToDeltaY(deltaY);
+  const jumpDist = v * tLand;
+  const minW = Math.max(112, Math.ceil(0.5 * jumpDist - 12));
+  const w = minW + Math.random() * 24;
+
+  const lateLand = sourcePlat.x + sourcePlat.w - 14 + jumpDist;
+  const minX = Math.max(sourcePlat.x + sourcePlat.w * 0.75, lateLand + 18 - w);
+  const maxXNormal = lateLand - 24;
+  const maxXChamomile = sourcePlat.x + sourcePlat.w + 0.5 * v * (tLand + 0.05) + 12;
+  const maxX = Math.min(maxXNormal, maxXChamomile);
+  const clampedMinX = Math.min(minX, maxX);
+
+  const idealX = sourcePlat.x + sourcePlat.w * 0.45 + PLAYER_SIZE * 0.5 + jumpDist - w * 0.32 + (Math.random() * 16 - 8);
+  const px = Math.max(clampedMinX, Math.min(idealX, maxX));
+
+  return {
+    x: px,
+    y: targetY,
+    w,
+    h: PLAT_H,
+    oneWay: true,
+    tier: 2,
+    seed: Math.floor(Math.random() * 100000),
+  };
+}
+
+function buildChunk(x, d, safe, allowPowerup = true, upperBlockedUntilX = -Infinity) {
   const solids = [];
   const platforms = [];
   const spikes = [];
@@ -428,7 +488,7 @@ function buildChunk(x, d, safe, allowPowerup = true) {
 
   if (safe) {
     solids.push({ x, y: GROUND_Y, w: CHUNK_W, h: GROUND_SOLID_H, oneWay: false });
-    return { x, w: CHUNK_W, solids, platforms, spikes, bugs, powerups };
+    return { x, w: CHUNK_W, extentX: x + CHUNK_W, solids, platforms, spikes, bugs, powerups };
   }
 
   const maxGap = 95 + 55 * d;
@@ -477,43 +537,72 @@ function buildChunk(x, d, safe, allowPowerup = true) {
     const py = GROUND_Y - hAbove;
     const v = speedForDist(Math.max(0, (x - START_X) / PX_PER_M));
     const distToApex = v * TIME_TO_APEX;
+    const minTier1LocalX = Math.max(0, upperBlockedUntilX - x);
+    const wantUpper = Math.random() < UPPER_PLAT_CHANCE;
 
-    let pw = 96 + Math.random() * 48;
-    let px = 0;
+    let pw = (wantUpper ? 112 : 96) + Math.random() * (wantUpper ? 32 : 48);
+    let px = null;
 
     const rightStart = gapX >= 0 ? gapX + gapW + 95 : 105;
-    const canPlaceAfterGap = gapX >= 0 && (CHUNK_W - 55 - pw >= rightStart);
+    const canPlaceAfterGap = gapX >= 0 && (CHUNK_W - 55 - pw >= Math.max(rightStart, minTier1LocalX));
     const bridgeGap = gapX >= 0 && (!canPlaceAfterGap || Math.random() < 0.7);
 
     if (bridgeGap) {
       const idealCenter = gapX + Math.min(gapW * 0.48, distToApex * 0.62);
-      px = idealCenter - pw * 0.35 + (Math.random() * 24 - 12);
-      const minReachableX = Math.max(55, gapX - 24);
+      const minReachableX = Math.max(55, gapX - 24, minTier1LocalX);
       const maxReachableX = Math.min(CHUNK_W - pw - 55, gapX + Math.min(gapW * 0.5, distToApex * 0.65));
-      px = Math.max(minReachableX, Math.min(px, Math.max(minReachableX, maxReachableX)));
-      if (px + pw < gapX + 50) {
-        pw = Math.min(144, CHUNK_W - px - 55);
+      if (minReachableX <= maxReachableX) {
+        px = idealCenter - pw * 0.35 + (Math.random() * 24 - 12);
+        px = Math.max(minReachableX, Math.min(px, maxReachableX));
+        if (px + pw < gapX + 50) {
+          pw = Math.min(144, CHUNK_W - px - 55);
+        }
       }
     } else if (gapX >= 0 && canPlaceAfterGap) {
-      px = rightStart + Math.random() * Math.max(0, CHUNK_W - 55 - pw - rightStart);
-    } else {
-      pw = 96 + Math.random() * 64;
-      px = 105 + Math.random() * Math.max(0, CHUNK_W - pw - 165);
+      const startX = Math.max(rightStart, minTier1LocalX);
+      if (CHUNK_W - 55 - pw >= startX) {
+        px = startX + Math.random() * (CHUNK_W - 55 - pw - startX);
+      }
+    } else if (gapX < 0) {
+      pw = (wantUpper ? 112 : 96) + Math.random() * (wantUpper ? 48 : 64);
+      const startX = Math.max(105, minTier1LocalX);
+      if (CHUNK_W - 55 - pw >= startX) {
+        px = startX + Math.random() * (CHUNK_W - 55 - pw - startX);
+      }
     }
 
-    platforms.push({
-      x: x + px,
-      y: py,
-      w: pw,
-      h: PLAT_H,
-      oneWay: true,
-      seed: Math.floor(Math.random() * 100000),
-    });
+    if (px !== null && px >= minTier1LocalX && px + pw <= CHUNK_W - 50) {
+      const p1 = {
+        x: x + px,
+        y: py,
+        w: pw,
+        h: PLAT_H,
+        oneWay: true,
+        tier: 1,
+        seed: Math.floor(Math.random() * 100000),
+      };
+      platforms.push(p1);
+
+      if (wantUpper) {
+        const deltaH = MIN_UPPER_PLAT_DELTA + Math.floor(Math.random() * 4) * 10;
+        const p2aY = Math.max(UPPER_PLAT_MIN_Y, Math.min(UPPER_PLAT_MAX_Y, p1.y - deltaH));
+        const p2a = placeUpperPlatform(p1, p2aY, v);
+        platforms.push(p2a);
+
+        if (Math.random() < UPPER_PLAT_CHAIN_CHANCE) {
+          const steps = [-20, -10, 0, 10, 20].filter(s => p2a.y - s >= UPPER_PLAT_MIN_Y && p2a.y - s <= UPPER_PLAT_MAX_Y);
+          const step = steps.length > 0 ? steps[Math.floor(Math.random() * steps.length)] : 0;
+          const p2b = placeUpperPlatform(p2a, p2a.y - step, v);
+          platforms.push(p2b);
+        }
+      }
+    }
   }
 
-  // Keep takeoff zone ahead of each platform free of ground spikes
+  // Keep takeoff zone ahead of each Tier 1 platform free of ground spikes
   const spikeNoZone = noZone.slice();
   for (const p of platforms) {
+    if (p.tier !== 1) continue;
     const pLocal = p.x - x;
     spikeNoZone.push([pLocal - 95, pLocal - 12]);
   }
@@ -577,7 +666,10 @@ function buildChunk(x, d, safe, allowPowerup = true) {
   }
 
   // Rare powerups (Espresso Cup, Chamomile Flower, or Chocolate Bar) placed clear of spikes
-  if (allowPowerup && Math.random() < POWERUP_CHANCE) {
+  const upperPlats = platforms.filter(p => p.tier === 2);
+  const tier1Plat = platforms.find(p => p.tier === 1) || null;
+  const effectivePowerupChance = upperPlats.length > 0 ? UPPER_POWERUP_CHANCE : POWERUP_CHANCE;
+  if (allowPowerup && Math.random() < effectivePowerupChance) {
     const roll = Math.random();
     const type = roll < 1 / 3 ? POWERUP_TYPE.ESPRESSO
       : roll < 2 / 3 ? POWERUP_TYPE.CHAMOMILE
@@ -585,11 +677,32 @@ function buildChunk(x, d, safe, allowPowerup = true) {
     let itemX = null;
     let itemY = null;
 
-    if (platforms.length > 0 && Math.random() < 0.40) {
-      const plat = platforms[0];
-      itemX = plat.x + plat.w * 0.5 - POWERUP_SIZE * 0.5;
-      itemY = plat.y - POWERUP_SIZE - 12;
-    } else {
+    if (upperPlats.length > 0) {
+      const locRoll = Math.random();
+      if (locRoll < 0.70) {
+        const plat = upperPlats[upperPlats.length - 1];
+        itemX = plat.x + plat.w * 0.5 - POWERUP_SIZE * 0.5;
+        itemY = plat.y - POWERUP_SIZE - 12;
+      } else if (locRoll < 0.85 && tier1Plat) {
+        const candX = tier1Plat.x + tier1Plat.w * 0.5 - POWERUP_SIZE * 0.5;
+        const candY = tier1Plat.y - POWERUP_SIZE - 12;
+        const candBox = { x: candX, y: candY, w: POWERUP_SIZE, h: POWERUP_SIZE };
+        const overlapsUpper = upperPlats.some(up => overlap(candBox, up));
+        if (overlapsUpper) {
+          const plat = upperPlats[0];
+          itemX = plat.x + plat.w * 0.5 - POWERUP_SIZE * 0.5;
+          itemY = plat.y - POWERUP_SIZE - 12;
+        } else {
+          itemX = candX;
+          itemY = candY;
+        }
+      }
+    } else if (tier1Plat && Math.random() < 0.40) {
+      itemX = tier1Plat.x + tier1Plat.w * 0.5 - POWERUP_SIZE * 0.5;
+      itemY = tier1Plat.y - POWERUP_SIZE - 12;
+    }
+
+    if (itemX === null || itemY === null) {
       const spikeFree = [];
       for (const seg of solids) {
         if (seg.w < POWERUP_SIZE + 84) continue;
@@ -636,15 +749,25 @@ function buildChunk(x, d, safe, allowPowerup = true) {
     }
   }
 
-  return { x, w: CHUNK_W, solids, platforms, spikes, bugs, powerups };
+  let extentX = x + CHUNK_W;
+  for (const p of platforms) {
+    if (p.x + p.w > extentX) extentX = p.x + p.w;
+  }
+
+  return { x, w: CHUNK_W, extentX, solids, platforms, spikes, bugs, powerups };
 }
 
 function addChunk(safe) {
   const d = difficulty();
   const allowPowerup = !safe && world.chunksSincePowerup >= POWERUP_MIN_CHUNK_GAP;
-  const chunk = buildChunk(world.nextX, d, safe, allowPowerup);
+  const chunk = buildChunk(world.nextX, d, safe, allowPowerup, world.upperBlockedUntilX);
   if (!safe) {
     world.chunksSincePowerup = chunk.powerups.length > 0 ? 0 : world.chunksSincePowerup + 1;
+    for (const p of chunk.platforms) {
+      if (p.tier === 2) {
+        world.upperBlockedUntilX = Math.max(world.upperBlockedUntilX, p.x + p.w + 65);
+      }
+    }
   }
   world.nextX = chunk.x + chunk.w;
   world.chunks.push(chunk);
@@ -652,16 +775,29 @@ function addChunk(safe) {
 
 function updateChunks(cx) {
   while (world.nextX < cx + view.w + CHUNK_W * 2) addChunk(false);
-  world.chunks = world.chunks.filter(c => c.x + c.w > cx - CHUNK_W);
+  world.chunks = world.chunks.filter(c => (c.extentX ?? (c.x + c.w)) > cx - CHUNK_W);
 }
 
 // ---------------------------------------------------------------------------
 // Camera
 // ---------------------------------------------------------------------------
-function updateCamera() {
+function updateCamera(dt) {
   const target = player.x - view.w * view.playerScreenX;
   camX += (target - camX) * 0.25;
   if (camX < target) camX = target;
+
+  const baseScreenY = player.y - view.baseCamY;
+  const topMargin = Math.max(150, Math.min(215, view.groundScreenY * 0.48));
+  let targetOffset = baseScreenY < topMargin ? (baseScreenY - topMargin) : 0;
+  targetOffset = Math.max(-CAM_Y_MAX_UP_PAN, Math.min(0, targetOffset));
+
+  const stepDt = dt || (1 / 60);
+  const goingUp = targetOffset < view.camYOffset;
+  const rate = goingUp ? 9.5 : (player.vy > 180 ? 10.5 : 7.5);
+  const alpha = 1 - Math.exp(-rate * stepDt);
+  view.camYOffset += (targetOffset - view.camYOffset) * alpha;
+  if (targetOffset === 0 && Math.abs(view.camYOffset) < 0.25) view.camYOffset = 0;
+  view.camY = view.baseCamY + view.camYOffset;
 }
 
 // ---------------------------------------------------------------------------
@@ -801,12 +937,17 @@ const sfx = {
     tone(585 * pitch, 0.13, 'sine', 0.09, 340 * pitch, 0.045);
     tone(780 * pitch, 0.09, 'sine', 0.055, 180 * pitch, 0.08);
   },
-  land(isRock, impact) {
+  land(isRock, impact, rockTier) {
     trackAudioEvent(isRock ? 'land:rock' : 'land:turf');
     const k = Math.max(0.25, Math.min(1, impact ?? 0.6));
     if (isRock) {
-      tone(220, 0.06, 'triangle', 0.09 * k, -95, 0, 1400);
-      noiseBurst(0.045, 0.065 * k, 1300, 'bandpass', 0, 2.2);
+      if (rockTier === 2) {
+        tone(255, 0.06, 'triangle', 0.09 * k, -105, 0, 1750);
+        noiseBurst(0.045, 0.065 * k, 1650, 'bandpass', 0, 2.4);
+      } else {
+        tone(220, 0.06, 'triangle', 0.09 * k, -95, 0, 1400);
+        noiseBurst(0.045, 0.065 * k, 1300, 'bandpass', 0, 2.2);
+      }
     } else {
       tone(145, 0.08, 'sine', 0.12 * k, -65, 0);
       noiseBurst(0.06, 0.045 * k, 520, 'lowpass', 0, 0.9);
@@ -1063,6 +1204,8 @@ function toTitle() {
   popups.length = 0;
   resetPlayerPowerup();
   resetChocolateInventory();
+  view.camYOffset = 0;
+  view.camY = view.baseCamY;
 }
 
 function startGame() {
@@ -1086,10 +1229,13 @@ function startGame() {
   player.blinkDur = 0;
   player.dustTimer = 0;
   player.onRock = false;
+  player.rockTier = 0;
   player.deathCause = '';
   player.deathT = 0;
   player.dead = false;
 
+  view.camYOffset = 0;
+  view.camY = view.baseCamY;
   camX = player.x - view.w * view.playerScreenX;
   updateChunks(camX);
 
@@ -1272,8 +1418,9 @@ function updatePlayerBlink(dt) {
   }
 }
 
-function land(isRock) {
+function land(isRock, rockTier) {
   player.onRock = Boolean(isRock);
+  player.rockTier = isRock ? (rockTier || 1) : 0;
   if (!player.grounded && player.vy > 140) {
     const impact = Math.min(1, (player.vy - 140) / 420);
     player.squash = Math.min(player.squash, 0.84 - impact * 0.10);
@@ -1310,7 +1457,9 @@ function land(isRock) {
     });
     if (player.vy > 220) {
       spawnParticles(player.x + PLAYER_SIZE * 0.5, player.y + PLAYER_SIZE, 4, {
-        colors: isRock ? [PAL.rockTop, PAL.rockLit] : [PAL.turfLit, PAL.white],
+        colors: isRock
+          ? (player.rockTier === 2 ? [PAL.frostLit, PAL.frostShade, PAL.highRockLit] : [PAL.rockTop, PAL.rockLit])
+          : [PAL.turfLit, PAL.white],
         angleMin: -Math.PI * 0.9,
         angleMax: -Math.PI * 0.1,
         speedMin: 40,
@@ -1321,7 +1470,7 @@ function land(isRock) {
         lifeMax: 0.34,
         square: isRock,
       });
-      sfx.land(isRock, impact);
+      sfx.land(isRock, impact, player.rockTier);
     }
   }
   player.grounded = true;
@@ -1444,12 +1593,12 @@ function physicsStep(dt) {
       if (s.oneWay) {
         if (player.vy >= 0 && prevBottom <= s.y + Math.max(8, player.vy * dt + 4)) {
           player.y = s.y - PLAYER_SIZE;
-          land(true);
+          land(true, s.tier || 1);
         }
       } else {
         if (player.vy >= 0 && prevBottom <= s.y + Math.max(12, player.vy * dt + 4)) {
           player.y = s.y - PLAYER_SIZE;
-          land(false);
+          land(false, 0);
         } else {
           player.deathCause = 'wall';
           onGameOver();
@@ -1646,7 +1795,7 @@ function update(dt) {
         lastMilestone = milestone;
         sfx.milestone();
       }
-      updateCamera();
+      updateCamera(dt);
       updateChunks(camX);
       updatePopups(dt);
       break;
@@ -1677,9 +1826,9 @@ function rr(x, y, w, h, r) {
   ctx.closePath();
 }
 
-function drawSky() {
+function drawSky(lift = 0) {
   const groundSY = view.groundScreenY;
-  const grad = ctx.createLinearGradient(0, 0, 0, Math.max(200, groundSY + 40));
+  const grad = ctx.createLinearGradient(0, 0, 0, Math.max(200, groundSY + lift * 0.12 + 40));
   grad.addColorStop(0, PAL.skyTop);
   grad.addColorStop(0.58, PAL.skyMid);
   grad.addColorStop(1, PAL.skyBot);
@@ -1688,7 +1837,7 @@ function drawSky() {
 
   // Sun with warm halos & rotating soft rays
   const sunX = view.w * 0.80;
-  const sunY = Math.max(66, Math.min(130, groundSY * 0.23));
+  const sunY = Math.max(66, Math.min(130, groundSY * 0.23)) + lift * 0.08;
   const pulse = 1 + Math.sin(animTime * 1.6) * 0.04;
 
   // Soft warm atmospheric glow behind sun (concentric fading rings strictly in Palette 31)
@@ -1737,7 +1886,7 @@ function drawSky() {
   ctx.fill();
 }
 
-function drawBirds(scrollX) {
+function drawBirds(scrollX, lift = 0) {
   const groundSY = view.groundScreenY;
   const off = scrollX * 0.22 + animTime * 22;
   const step = 360;
@@ -1753,7 +1902,7 @@ function drawBirds(scrollX) {
     if (h1 < 0.45) continue;
     const h2 = hashStatic(i, 73.8);
     const bx = i * step + h1 * 180 - off;
-    const by = Math.max(48, groundSY * (0.16 + h2 * 0.20));
+    const by = Math.max(48, groundSY * (0.16 + h2 * 0.20)) + lift * 0.16;
     const flap = Math.sin(animTime * 5.2 + i * 2.1) * 3.5;
 
     ctx.beginPath();
@@ -1764,7 +1913,7 @@ function drawBirds(scrollX) {
   }
 }
 
-function drawCloudLayer(scrollX, parallax, driftSpeed, step, baseFrac, scaleRange, shadeColor, litColor, alpha) {
+function drawCloudLayer(scrollX, parallax, driftSpeed, step, baseFrac, scaleRange, shadeColor, litColor, alpha, liftY = 0) {
   const groundSY = view.groundScreenY;
   const off = scrollX * parallax + animTime * driftSpeed;
   const first = Math.floor(off / step) - 1;
@@ -1776,7 +1925,7 @@ function drawCloudLayer(scrollX, parallax, driftSpeed, step, baseFrac, scaleRang
     const h1 = hashStatic(i, 12.4 + parallax * 10);
     const h2 = hashStatic(i, 89.7 + parallax * 10);
     const cx = i * step + h1 * (step * 0.6) - off;
-    const cy = Math.max(44, groundSY * (baseFrac + h2 * 0.24));
+    const cy = Math.max(44, groundSY * (baseFrac + h2 * 0.24)) + liftY;
     const s = scaleRange[0] + h1 * (scaleRange[1] - scaleRange[0]);
 
     // Shaded cloud underbelly
@@ -1799,14 +1948,14 @@ function drawCloudLayer(scrollX, parallax, driftSpeed, step, baseFrac, scaleRang
   ctx.restore();
 }
 
-function drawMountains(scrollX) {
+function drawMountains(scrollX, lift = 0) {
   const groundSY = view.groundScreenY;
   const skyScale = Math.min(1.15, Math.max(0.65, groundSY / 440));
   const off = scrollX * 0.07;
   const step = 240;
   const first = Math.floor(off / step) - 1;
   const last = first + Math.ceil(view.w / step) + 3;
-  const baseY = groundSY + 8;
+  const baseY = groundSY + 8 + lift * 0.18;
 
   for (let i = first; i <= last; i++) {
     const h1 = hashStatic(i, 5.1);
@@ -1900,7 +2049,7 @@ function drawPineTree(cx, baseY, h, w, variant) {
   }
 }
 
-function drawEvergreenRidges(scrollX) {
+function drawEvergreenRidges(scrollX, lift = 0) {
   const groundSY = view.groundScreenY;
   const skyScale = Math.min(1.15, Math.max(0.65, groundSY / 440));
 
@@ -1909,11 +2058,12 @@ function drawEvergreenRidges(scrollX) {
   const stepFar = 170;
   const fStart = Math.floor(offFar / stepFar) - 1;
   const fEnd = fStart + Math.ceil(view.w / stepFar) + 3;
-  const farBase = groundSY + 4;
+  const farBase = groundSY + 4 + lift * 0.28;
+  const farBot = Math.max(farBase + 10, view.h + 40);
 
   ctx.fillStyle = PAL.ridgeFar;
   ctx.beginPath();
-  ctx.moveTo(0, farBase + 10);
+  ctx.moveTo(0, farBot);
   for (let i = fStart; i <= fEnd; i++) {
     const h1 = hashStatic(i, 31.4);
     const rx = i * stepFar - offFar;
@@ -1922,7 +2072,7 @@ function drawEvergreenRidges(scrollX) {
     const ny = farBase - (54 + hashStatic(i + 1, 31.4) * 48) * skyScale;
     ctx.quadraticCurveTo(rx + stepFar * 0.5, Math.min(ry, ny) - 18 * skyScale, nx, ny);
   }
-  ctx.lineTo(view.w + stepFar, farBase + 10);
+  ctx.lineTo(view.w + stepFar, farBot);
   ctx.closePath();
   ctx.fill();
 
@@ -1952,11 +2102,12 @@ function drawEvergreenRidges(scrollX) {
   const stepNear = 150;
   const nStart = Math.floor(offNear / stepNear) - 1;
   const nEnd = nStart + Math.ceil(view.w / stepNear) + 3;
-  const nearBase = groundSY + 6;
+  const nearBase = groundSY + 6 + lift * 0.42;
+  const nearBot = Math.max(nearBase + 12, view.h + 40);
 
   ctx.fillStyle = PAL.ridgeNear;
   ctx.beginPath();
-  ctx.moveTo(0, nearBase + 12);
+  ctx.moveTo(0, nearBot);
   for (let i = nStart; i <= nEnd; i++) {
     const h1 = hashStatic(i, 52.9);
     const rx = i * stepNear - offNear;
@@ -1965,7 +2116,7 @@ function drawEvergreenRidges(scrollX) {
     const ny = nearBase - (24 + hashStatic(i + 1, 52.9) * 34) * skyScale;
     ctx.quadraticCurveTo(rx + stepNear * 0.5, Math.min(ry, ny) - 12 * skyScale, nx, ny);
   }
-  ctx.lineTo(view.w + stepNear, nearBase + 12);
+  ctx.lineTo(view.w + stepNear, nearBot);
   ctx.closePath();
   ctx.fill();
 
@@ -1985,13 +2136,14 @@ function drawEvergreenRidges(scrollX) {
 }
 
 function drawBackdrop(scrollX) {
-  drawSky();
-  drawBirds(scrollX);
-  drawCloudLayer(scrollX, 0.14, 7, 360, 0.12, [0.55, 0.85], PAL.cloudFar, PAL.cloudFar, 0.72);
-  drawMountains(scrollX);
+  const lift = Math.max(0, -view.camYOffset);
+  drawSky(lift);
+  drawBirds(scrollX, lift);
+  drawCloudLayer(scrollX, 0.14, 7, 360, 0.12, [0.55, 0.85], PAL.cloudFar, PAL.cloudFar, 0.72, lift * 0.14);
+  drawMountains(scrollX, lift);
   // Subtle alpine valley mist band separating distant peaks from forest ridges
-  const mistTop = Math.max(40, view.groundScreenY - 96);
-  const mistBot = view.groundScreenY + 12;
+  const mistTop = Math.max(40, view.groundScreenY - 96) + lift * 0.22;
+  const mistBot = view.groundScreenY + 12 + lift * 0.22;
   ctx.save();
   ctx.fillStyle = PAL.mist;
   ctx.globalAlpha = 0.14;
@@ -1999,8 +2151,8 @@ function drawBackdrop(scrollX) {
   ctx.globalAlpha = 0.22;
   ctx.fillRect(0, mistTop + (mistBot - mistTop) * 0.68, view.w, (mistBot - mistTop) * 0.32);
   ctx.restore();
-  drawCloudLayer(scrollX, 0.28, 12, 310, 0.20, [0.75, 1.15], PAL.cloudShade, PAL.cloudLit, 0.94);
-  drawEvergreenRidges(scrollX);
+  drawCloudLayer(scrollX, 0.28, 12, 310, 0.20, [0.75, 1.15], PAL.cloudShade, PAL.cloudLit, 0.94, lift * 0.26);
+  drawEvergreenRidges(scrollX, lift);
 }
 
 function drawGroundSolid(s, drawBottomY) {
@@ -2097,6 +2249,7 @@ function drawRockyPlatform(p) {
   const y = p.y;
   const w = p.w;
   const h = p.h;
+  const isUpper = p.tier === 2;
   const s0 = hashStatic(p.seed, 1.1);
   const s1 = hashStatic(p.seed, 2.3);
   const s2 = hashStatic(p.seed, 3.7);
@@ -2132,7 +2285,7 @@ function drawRockyPlatform(p) {
   ctx.globalAlpha = 1;
 
   // Base granite fill
-  ctx.fillStyle = PAL.rockMid;
+  ctx.fillStyle = isUpper ? PAL.highRockMid : PAL.rockMid;
   ctx.beginPath();
   for (let i = 0; i < pts.length; i++) {
     if (i === 0) ctx.moveTo(pts[i][0], pts[i][1]);
@@ -2142,7 +2295,7 @@ function drawRockyPlatform(p) {
   ctx.fill();
 
   // Dark craggy bottom facets
-  ctx.fillStyle = PAL.rockDark;
+  ctx.fillStyle = isUpper ? PAL.highRockDark : PAL.rockDark;
   ctx.beginPath();
   ctx.moveTo(x + 3, y + h - 4);
   ctx.lineTo(x + w * 0.24, y + 11);
@@ -2156,8 +2309,27 @@ function drawRockyPlatform(p) {
   ctx.closePath();
   ctx.fill();
 
+  if (isUpper) {
+    // Deeper slate shadow along lower crag teeth for alpine depth
+    ctx.fillStyle = PAL.rockDark;
+    ctx.globalAlpha = 0.55;
+    ctx.beginPath();
+    ctx.moveTo(x + w * 0.10, y + h - 2);
+    ctx.lineTo(x + w * 0.28, y + h + 1);
+    ctx.lineTo(x + w * 0.52, y + h - 1);
+    ctx.lineTo(x + w * 0.74, y + h + 2);
+    ctx.lineTo(x + w - 6, y + h - 3);
+    ctx.lineTo(x + w * 0.78, y + h + 6 + s0 * 4);
+    ctx.lineTo(x + w * 0.56, y + h + 1 + s1 * 5);
+    ctx.lineTo(x + w * 0.36, y + h + 7 + s2 * 4);
+    ctx.lineTo(x + w * 0.16, y + h + 2 + s3 * 4);
+    ctx.closePath();
+    ctx.fill();
+    ctx.globalAlpha = 1;
+  }
+
   // Sunlit flat walkable stone top slab
-  ctx.fillStyle = PAL.rockLit;
+  ctx.fillStyle = isUpper ? PAL.highRockLit : PAL.rockLit;
   ctx.beginPath();
   ctx.moveTo(x + 3, y);
   ctx.lineTo(x + w - 3, y);
@@ -2168,7 +2340,7 @@ function drawRockyPlatform(p) {
   ctx.closePath();
   ctx.fill();
 
-  ctx.fillStyle = PAL.rockTop;
+  ctx.fillStyle = isUpper ? PAL.highRockTop : PAL.rockTop;
   ctx.fillRect(x + 4, y + 1, w - 8, 4);
 
   // Asymmetric stone fractures & geological flecks
@@ -2183,9 +2355,9 @@ function drawRockyPlatform(p) {
   ctx.lineTo(x + w * 0.65, y + h + 2);
   ctx.stroke();
 
-  ctx.fillStyle = PAL.rockLit;
+  ctx.fillStyle = isUpper ? PAL.highRockLit : PAL.rockLit;
   ctx.fillRect(x + w * 0.44, y + 11, 7, 3);
-  ctx.fillStyle = PAL.rockDark;
+  ctx.fillStyle = isUpper ? PAL.highRockDark : PAL.rockDark;
   ctx.fillRect(x + w * 0.14, y + 13, 6, 3);
   ctx.fillRect(x + w * 0.78, y + 12, 7, 3);
 
@@ -2201,20 +2373,77 @@ function drawRockyPlatform(p) {
   ctx.closePath();
   ctx.stroke();
 
-  // Small natural corner moss accents (keeps rock silhouette dominant)
-  ctx.fillStyle = PAL.mossDark;
-  rr(x + 4, y, 14, 5, 2);
-  ctx.fill();
-  ctx.fillStyle = PAL.mossLit;
-  rr(x + 5, y, 10, 3, 1.5);
-  ctx.fill();
+  if (isUpper) {
+    // Crisp alpine frost/snow corner caps & subtle off-center ledge drift
+    // Leaves cool slate visible across center for high contrast under white Mallow
+    const leftFrostW = 20;
+    const rightFrostW = 19;
+    const midFrostX = x + w * (s1 > 0.5 ? 0.62 : 0.34);
+    const midFrostW = 14;
 
-  ctx.fillStyle = PAL.mossDark;
-  rr(x + w - 18, y, 13, 4.5, 2);
-  ctx.fill();
-  ctx.fillStyle = PAL.mossLit;
-  rr(x + w - 16, y, 9, 2.5, 1.5);
-  ctx.fill();
+    // Left corner frost
+    ctx.fillStyle = PAL.frostShade;
+    rr(x + 3, y, leftFrostW, 6.5, 2.5);
+    ctx.fill();
+    ctx.fillStyle = PAL.frostLit;
+    rr(x + 4, y - 0.5, leftFrostW - 3, 3.8, 2);
+    ctx.fill();
+    ctx.fillStyle = PAL.frostTint;
+    ctx.fillRect(x + 8, y + 4, 5, 1.5);
+
+    // Right corner frost
+    ctx.fillStyle = PAL.frostShade;
+    rr(x + w - rightFrostW - 3, y, rightFrostW, 6, 2.5);
+    ctx.fill();
+    ctx.fillStyle = PAL.frostLit;
+    rr(x + w - rightFrostW - 1, y - 0.5, rightFrostW - 3, 3.5, 2);
+    ctx.fill();
+    ctx.fillStyle = PAL.frostTint;
+    ctx.fillRect(x + w - 12, y + 3.5, 4, 1.5);
+
+    // Small off-center frost drift
+    ctx.fillStyle = PAL.frostShade;
+    rr(midFrostX, y, midFrostW, 4.5, 2);
+    ctx.fill();
+    ctx.fillStyle = PAL.frostLit;
+    rr(midFrostX + 1.5, y - 0.5, midFrostW - 3, 2.6, 1.5);
+    ctx.fill();
+
+    // Two tiny subtle underside frost/icicle tips
+    ctx.fillStyle = PAL.frostTint;
+    ctx.strokeStyle = PAL.rockOutline;
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(x + 12, y + h - 2);
+    ctx.lineTo(x + 15, y + h + 5 + s0 * 2);
+    ctx.lineTo(x + 18, y + h - 1);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(x + w - 19, y + h - 2);
+    ctx.lineTo(x + w - 16, y + h + 4 + s2 * 2.5);
+    ctx.lineTo(x + w - 13, y + h - 2);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  } else {
+    // Small natural corner moss accents (keeps rock silhouette dominant)
+    ctx.fillStyle = PAL.mossDark;
+    rr(x + 4, y, 14, 5, 2);
+    ctx.fill();
+    ctx.fillStyle = PAL.mossLit;
+    rr(x + 5, y, 10, 3, 1.5);
+    ctx.fill();
+
+    ctx.fillStyle = PAL.mossDark;
+    rr(x + w - 18, y, 13, 4.5, 2);
+    ctx.fill();
+    ctx.fillStyle = PAL.mossLit;
+    rr(x + w - 16, y, 9, 2.5, 1.5);
+    ctx.fill();
+  }
 
   ctx.restore();
 }
@@ -3953,6 +4182,14 @@ window.__bounceMallowDebug = {
       PLAT_H,
       MIN_PLAT_HEIGHT,
       MAX_PLAT_HEIGHT,
+      UPPER_PLAT_CHANCE,
+      UPPER_PLAT_CHAIN_CHANCE,
+      MIN_UPPER_PLAT_DELTA,
+      MAX_UPPER_PLAT_DELTA,
+      UPPER_PLAT_MIN_Y,
+      UPPER_PLAT_MAX_Y,
+      UPPER_POWERUP_CHANCE,
+      CAM_Y_MAX_UP_PAN,
       FALL_DEATH_Y,
       POWERUP_TYPE,
       POWERUP_DURATION,
@@ -3966,6 +4203,7 @@ window.__bounceMallowDebug = {
     },
   }),
   speedForDist,
+  jumpTimeToDeltaY,
   sampleChunks: (count, distMeters) => {
     const savedPlayerX = player.x;
     player.x = START_X + (distMeters || 0) * PX_PER_M;
@@ -3973,15 +4211,66 @@ window.__bounceMallowDebug = {
     const out = [];
     let nx = 0;
     let sincePowerup = 1;
+    let upperBlockedUntilX = -Infinity;
     for (let i = 0; i < count; i++) {
       const allowPowerup = sincePowerup >= POWERUP_MIN_CHUNK_GAP;
-      const c = buildChunk(nx, d, false, allowPowerup);
+      const c = buildChunk(nx, d, false, allowPowerup, upperBlockedUntilX);
       sincePowerup = c.powerups.length > 0 ? 0 : sincePowerup + 1;
+      for (const p of c.platforms) {
+        if (p.tier === 2) {
+          upperBlockedUntilX = Math.max(upperBlockedUntilX, p.x + p.w + 65);
+        }
+      }
       out.push(c);
       nx = c.x + c.w;
     }
     player.x = savedPlayerX;
     return out;
+  },
+  testPlatformTransition: (srcPlat, dstPlat, speed, allowCoyote = false) => {
+    const dt = 1 / 180;
+    const startMin = srcPlat.x;
+    const coyotePad = allowCoyote ? speed * COYOTE * 0.7 : 0;
+    const startMax = srcPlat.x + srcPlat.w - 6 + coyotePad;
+    const stepSize = 4;
+    let validTakeoffCount = 0;
+    let totalSamples = 0;
+    let firstHitX = null;
+    let lastHitX = null;
+    for (let tx = startMin; tx <= startMax; tx += stepSize) {
+      totalSamples++;
+      let sx = tx;
+      let sy = srcPlat.y - PLAYER_SIZE;
+      let svy = JUMP_VEL;
+      let hit = false;
+      for (let step = 0; step < 360; step++) {
+        sx += speed * dt;
+        svy += GRAVITY * dt;
+        if (svy > 900) svy = 900;
+        const prevBottom = sy + PLAYER_SIZE;
+        sy += svy * dt;
+        const withinX = sx + PLAYER_SIZE - 4 > dstPlat.x && sx + 4 < dstPlat.x + dstPlat.w;
+        if (withinX && sy + PLAYER_SIZE > dstPlat.y && sy < dstPlat.y + dstPlat.h) {
+          if (svy >= 0 && prevBottom <= dstPlat.y + Math.max(8, svy * dt + 4)) {
+            hit = true;
+            break;
+          }
+        }
+        if (sy > FALL_DEATH_Y) break;
+      }
+      if (hit) {
+        validTakeoffCount++;
+        if (firstHitX === null) firstHitX = tx;
+        lastHitX = tx;
+      }
+    }
+    return {
+      reachable: validTakeoffCount > 0,
+      validTakeoffCount,
+      totalSamples,
+      firstHitX,
+      lastHitX,
+    };
   },
   testPlatformLanding: (heightAboveGround) => {
     // Pure physics step simulation matching physicsStep() against a single test platform

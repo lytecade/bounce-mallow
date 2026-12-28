@@ -4,13 +4,14 @@ An endless procedural auto-runner platformer built with HTML5 Canvas and vanilla
 
 ## Overview
 
-In Bounce Mallow, you guide an animated marshmallow across an endlessly generated alpine landscape filled with gaps, forged steel spikes, patrolling armored spike bugs, and floating one-way rock platforms. Running happens automatically, so timing your jumps—and saving collectible Chocolate Bars for mid-air double jumps—is everything as the pace accelerates with distance.
+In Bounce Mallow, you guide an animated marshmallow across an endlessly generated alpine landscape filled with gaps, forged steel spikes, patrolling armored spike bugs, and two tiers of floating one-way rock platforms. Running happens automatically, so timing your jumps—climbing from mossy lower rocks onto higher frost-dusted alpine rocks and saving collectible Chocolate Bars for mid-air double jumps—is everything as the pace accelerates with distance.
 
 The game renders on a full-viewport, HiDPI-aware HTML5 Canvas using the 31 color palette that adapts smoothly to desktop, mobile portrait, and mobile landscape screens. All sound effects are synthesized locally with the Web Audio API (no external audio files or runtime dependencies), and personal best distances persist in your browser's `localStorage`.
 
 ### Key Features
 
-- **Procedural chunk generation**: Safe opening terrain followed by dynamically generated gaps, spikes, patrolling spike bugs (kept clear of gap takeoff and landing zones), and jump-reachable floating rock platforms.
+- **Procedural chunk generation**: Safe opening terrain followed by dynamically generated gaps, spikes, patrolling spike bugs (kept clear of gap takeoff and landing zones), and jump-reachable two-tier floating rock platforms (mossy Tier 1 rocks and frost-dusted Tier 2 alpine rocks with occasional 2-platform high chains).
+- **Dynamic vertical camera**: Stays anchored at ground level during normal play and smoothly pans upward with alpine backdrop parallax when climbing or jumping from the upper rock layer.
 - **Scaling challenge**: Base run speed ramps from 260 to 420 px/s with distance, accompanied by wider gaps and tougher hazard patterns.
 - **Speed powerups**: Non-stackable 6-second **Espresso Cup** (`2×` speed) and **Chamomile Flower** (`0.5×` speed) pickups with dedicated animations and audio cues.
 - **Chocolate Bar double jump**: Collectible **Chocolate Bars** spawn on platforms and safe ground spans. Store up to **3** bars in the HUD at once (independent of active speed powerups) and press jump again while airborne to spend 1 bar for a mid-air double jump with custom air-bounce visuals.
@@ -32,7 +33,7 @@ bounce-mallow/
 
 1. Open `index.html` in any modern web browser (or serve the directory locally via HTTP).
 2. Press **Enter**, **Space**, or **tap / click** on the title screen to begin the 3-2-1 countdown.
-3. Jump over gaps, forged steel spikes, and patrolling armored spike bugs, and hop onto floating rock platforms when needed.
+3. Jump over gaps, forged steel spikes, and patrolling armored spike bugs, hop onto mossy floating rock platforms, and climb onto higher frost-dusted alpine rock platforms when they appear for a safe, rewarding high route.
 4. Collect rare **Espresso Cups** for a temporary speed boost, **Chamomile Flowers** to briefly slow down the run, and **Chocolate Bars** (store up to 3)—press jump again while mid-air to spend 1 Chocolate Bar for a double jump.
 5. Travel as far as possible to set a new personal best (saved locally in meters).
 6. Pause at any time with **Esc** or the top-right pause button to resume or quit back to the title screen, and toggle audio with **M** or the mute button.
