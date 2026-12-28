@@ -297,15 +297,15 @@ function updateParticles(dt) {
 
 function layoutUI() {
   const btnS = Math.min(68, Math.max(46, Math.round(44 / view.scale)));
-  pauseBtn.w = btnS;
-  pauseBtn.h = btnS;
-  pauseBtn.x = view.w - btnS - 14;
-  pauseBtn.y = 14;
-
   muteBtn.w = btnS;
   muteBtn.h = btnS;
-  muteBtn.x = pauseBtn.x - btnS - 10;
+  muteBtn.x = view.w - btnS - 14;
   muteBtn.y = 14;
+
+  pauseBtn.w = btnS;
+  pauseBtn.h = btnS;
+  pauseBtn.x = muteBtn.x - btnS - 10;
+  pauseBtn.y = 14;
 
   const modalW = Math.min(270, Math.max(180, view.w - 60));
   const btnH = Math.min(72, Math.max(52, Math.round(44 / view.scale)));
